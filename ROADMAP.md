@@ -1,0 +1,77 @@
+# Development Roadmap — Soundboard (Rust)
+
+A modular desktop soundboard application written in Rust and inspired by `SoundBoard` (.NET/WPF), designed to be lightweight for daily use and straightforward to extend.
+
+**Tech Stack:** `eframe` + `egui` (GUI), `rodio` + `cpal` (audio & routing), `global-hotkey` (global shortcuts), `rfd` (file picker), `serde` + `serde_json` (configuration).
+
+---
+
+## Current Status
+- **Phase 0 — Project Initialization (`DONE`)**
+  - Git repository (`main`) and Cargo project (`soundboard-kb`, Rust edition 2024) initialized.
+  - Core dependencies configured in `Cargo.toml` (`cpal 0.18`, `eframe 0.37`, `egui 0.37`, `global-hotkey 0.10`, `rfd 0.18`, `rodio 0.23`, `serde 1.0`, `serde_json 1.0`).
+  - Minimal `eframe` window skeleton and basic smoke test added in `src/main.rs`.
+
+---
+
+## Phase 1 — Core Domain Model & Configuration (`v0.1`)
+**Goal:** Establish core data structures and reliable configuration persistence before UI and audio logic grow in complexity.
+- [ ] Define core domain schemas (`AppConfig`, `Page`, `SoundSlot`, `HotkeyBinding`, `AudioRoutingConfig`) including `schema_version` to support future migrations.
+- [ ] Implement the `config` module: atomic `JSON` load/save (write to a temporary file, then rename) with safe fallback if the configuration file is missing or corrupted.
+- [ ] Add unit tests covering serialization/deserialization, default values, and configuration validation.
+- **Completion Criteria:** Configuration can be read, modified, and saved consistently without depending on the UI.
+
+---
+
+## Phase 2 — Core Audio Engine & Output Selection (`v0.2`)
+**Goal:** Decouple audio playback from the GUI render thread to keep the interface responsive.
+- [ ] Build the `audio` module around a command/event channel between the UI thread and the audio worker thread.
+- [ ] Implement core playback controls via `rodio`: **Play**, **Pause/Resume**, per-sound **Stop**, **Loop**, per-sound volume, master volume, and **Silence (Stop All)**.
+- [ ] Implement single output device enumeration and selection via `cpal`, falling back to the system default device if a saved device is unavailable.
+- **Completion Criteria:** Audio files can be played, looped, stopped, and routed to a selected output device stably without blocking the GUI.
+
+---
+
+## Phase 3 — Basic Soundboard UI & Grid Management (`v0.3` — Alpha)
+**Goal:** Deliver a functional first version suitable for everyday local soundboard use.
+- [ ] Multi-tab/page management: add, rename, and remove pages with configurable grid dimensions (`rows × cols`) per page.
+- [ ] Sound button component: label display, active/playing/loop status indicators, and background color customization.
+- [ ] Populate and edit sound slots via the `rfd` file picker and direct *drag-and-drop* of audio files onto buttons.
+- [ ] Top/control bar: **Silence (Stop All)** button, output device selector, and non-intrusive error feedback when an audio file is missing or fails to decode.
+- **Completion Criteria:** Users can manage pages and sound buttons, trigger playback from the UI, and have changes automatically persisted to `JSON`.
+
+---
+
+## Phase 4 — Global/Local Hotkeys & Quick Search (`v0.4`)
+**Goal:** Trigger sounds rapidly from the keyboard without needing to click on-screen buttons.
+- [ ] `global-hotkey` integration: bind and unbind global shortcuts per sound slot as well as **Silence (Stop All)**.
+- [ ] Shortcut conflict detection and UI warnings (when a key combination is already claimed by the OS or another application) without crashing.
+- [ ] Local shortcuts and **Quick Search**: type a sound name while the window is focused to filter, then press `Enter` to play.
+- [ ] Advanced button behaviors: *Stop other sounds on play* and *Trigger another sound*.
+- **Completion Criteria:** Sounds can be triggered from outside the application via global hotkeys or quickly from the keyboard inside the app.
+
+---
+
+## Phase 5 — Advanced Audio Routing (`v0.5`)
+**Goal:** Support streaming, voice calls, and virtual audio devices (such as Virtual Audio Cable, OBS, or Discord).
+- [ ] **Multi-Output Playback**: play a single audio source to more than one output device simultaneously (e.g., personal headphones + Virtual Audio Cable). *(Technical note: separate OS audio streams across devices may experience slight sync drift.)*
+- [ ] **Input Passthrough**: route microphone input (`cpal` input stream) to selected output device(s) with configurable buffer/latency settings and a mute/toggle control.
+- **Completion Criteria:** Soundboard audio and microphone input can be routed simultaneously to multiple or virtual output devices stably.
+
+---
+
+## Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta)
+**Goal:** Make the application comfortable for long-term use and ready for future features without reworking the core architecture.
+- [ ] **Export & Import Configuration** (`JSON`) with missing-path detection and relocation options when moving configurations to another machine.
+- [ ] Persist window size/position and provide light undo or confirmation prompts for destructive actions (deleting pages/buttons).
+- [ ] Maintain clean module boundaries (`model`, `config`, `audio`, `hotkey`, `ui`) so future features—such as audio trim, fade in/out, audio effects, or external triggers—can be added as independent modules.
+- **Completion Criteria:** Configurations are portable across machines and the codebase remains cleanly separated by responsibility.
+
+---
+
+## Phase 7 — Stability Hardening & `v1.0.0` Release
+**Goal:** Ensure the application handles real-world error conditions gracefully and is ready for a stable release.
+- [ ] Runtime resilience: safe handling of audio device hot-unplug/replug, corrupted audio files, and invalid or missing file paths.
+- [ ] Comprehensive verification: domain/config unit tests, audio state-machine tests, `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check`, and a manual QA matrix across single/multi-output, hotkeys, and passthrough.
+- [ ] Produce an optimized release build (`cargo build --release`) and update the user guide in `README.md`.
+- **Completion Criteria (`v1.0.0`):** Zero critical/blocker bugs, all Cargo checks passing, and release binaries ready for distribution.
