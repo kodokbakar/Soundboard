@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Repository bootstrap complete (Git on `main` and Cargo project initialized). Ready for next planned task.
+- **Current Objective**: Phase 1 — Core Domain Model & Configuration (v0.1) (`feat/phase1-domain-config`).
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -13,6 +13,7 @@
 | ID / Ref | Task | Owner | Branch / Worktree | Status | Evidence / Next |
 | --- | --- | --- | --- | --- | --- |
 | `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `integrator` | `main` (merged `feat/init`) | `DONE` | Merged `842128f` → `bf739fe`; `tester` PASS, `reviewer` APPROVE; `cargo test`/`clippy`/`fmt`/`build` pass on `main` |
+| `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `planner` | `feat/phase1-domain-config` / `../soundboard-KB-wt/phase1-domain-config` | `WIP` | Dispatched to `planner` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
