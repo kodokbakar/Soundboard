@@ -1,0 +1,215 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use soundboard_kb::config::{
+    ConfigError, load_from_path, load_or_default, resolve_config_path_with,
+};
+use soundboard_kb::model::{
+    AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_PAGE_COLS, DEFAULT_PAGE_ROWS, DEFAULT_VOLUME,
+    HotkeyBinding, MAX_VOLUME, MIN_VOLUME, Page, SoundSlot, ValidationError,
+};
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "soundboard-kb-it-{prefix}-{}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp integration test dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn load_from_path_returns_not_found_for_missing_file() {
+    let dir = TempDirGuard::new("not-found");
+    let path = dir.path.join("missing.json");
+
+    let err = load_from_path(&path).expect_err("missing file should fail");
+    assert!(matches!(
+        err,
+        ConfigError::Io { ref source, .. } if source.kind() == ErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn load_or_default_returns_parse_error_and_preserves_corrupt_file() {
+    let dir = TempDirGuard::new("corrupt");
+    let path = dir.path.join("config.json");
+    let raw = "{corrupt json!!!";
+    fs::write(&path, raw).unwrap();
+
+    let err = load_or_default(&path).expect_err("corrupt JSON should return Parse error");
+    assert!(matches!(err, ConfigError::Parse { .. }));
+    assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+}
+
+#[test]
+fn load_from_path_rejects_cross_page_duplicate_slot_ids_in_json() {
+    let dir = TempDirGuard::new("dup-ids");
+    let path = dir.path.join("config.json");
+    let json = r#"{
+        "schema_version": 1,
+        "pages": [
+            {
+                "id": "page-1",
+                "name": "Page 1",
+                "slots": [{ "id": "airhorn", "label": "Horn 1" }]
+            },
+            {
+                "id": "page-2",
+                "name": "Page 2",
+                "slots": [{ "id": " airhorn ", "label": "Horn 2" }]
+            }
+        ]
+    }"#;
+    fs::write(&path, json).unwrap();
+
+    let err = load_from_path(&path).expect_err("duplicate slot IDs should fail validation");
+    assert!(matches!(
+        err,
+        ConfigError::Validation(ValidationError::DuplicateSlotId { ref id }) if id == "airhorn"
+    ));
+}
+
+#[test]
+fn load_from_path_normalizes_out_of_range_volumes_and_blank_optionals() {
+    let dir = TempDirGuard::new("normalize-on-load");
+    let path = dir.path.join("config.json");
+    let json = r#"{
+        "schema_version": 1,
+        "audio": {
+            "output_device": "   ",
+            "master_volume": 2.5
+        },
+        "silence_hotkey": { "shortcut": "   " },
+        "pages": [
+            {
+                "id": "  page-1 ",
+                "name": "  Main ",
+                "slots": [
+                    {
+                        "id": "  slot-1 ",
+                        "label": "  Bell ",
+                        "audio_path": "   ",
+                        "hotkey": { "shortcut": "  " },
+                        "volume": -0.5
+                    }
+                ]
+            }
+        ]
+    }"#;
+    fs::write(&path, json).unwrap();
+
+    let cfg = load_from_path(&path).expect("out-of-range finite volumes should normalize");
+    assert_eq!(cfg.audio.output_device, None);
+    assert_eq!(cfg.audio.master_volume, MAX_VOLUME);
+    assert_eq!(cfg.silence_hotkey, None);
+    assert_eq!(cfg.pages.len(), 1);
+    assert_eq!(cfg.pages[0].id, "page-1");
+    assert_eq!(cfg.pages[0].name, "Main");
+    assert_eq!(cfg.pages[0].slots.len(), 1);
+    assert_eq!(cfg.pages[0].slots[0].id, "slot-1");
+    assert_eq!(cfg.pages[0].slots[0].label, "Bell");
+    assert_eq!(cfg.pages[0].slots[0].audio_path, None);
+    assert_eq!(cfg.pages[0].slots[0].hotkey, None);
+    assert_eq!(cfg.pages[0].slots[0].volume, MIN_VOLUME);
+}
+
+#[test]
+fn partial_json_deserializes_via_serde_defaults() {
+    let dir = TempDirGuard::new("partial-json");
+    let empty_obj = dir.path.join("empty.json");
+    fs::write(&empty_obj, "{}").unwrap();
+
+    let cfg = load_from_path(&empty_obj).expect("empty JSON object should deserialize");
+    assert_eq!(cfg, AppConfig::default());
+    assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
+    assert_eq!(cfg.audio.master_volume, DEFAULT_VOLUME);
+
+    let partial_page = dir.path.join("partial_page.json");
+    fs::write(
+        &partial_page,
+        r#"{"pages":[{"id":"main","name":"Main","slots":[{"id":"bell","label":"Bell"}]}]}"#,
+    )
+    .unwrap();
+
+    let cfg_page = load_from_path(&partial_page).expect("partial page JSON should deserialize");
+    assert_eq!(cfg_page.schema_version, CONFIG_SCHEMA_VERSION);
+    assert_eq!(cfg_page.pages.len(), 1);
+    assert_eq!(cfg_page.pages[0].rows, DEFAULT_PAGE_ROWS);
+    assert_eq!(cfg_page.pages[0].cols, DEFAULT_PAGE_COLS);
+    assert_eq!(cfg_page.pages[0].slots.len(), 1);
+    assert_eq!(cfg_page.pages[0].slots[0].volume, DEFAULT_VOLUME);
+    assert_eq!(cfg_page.pages[0].slots[0].hotkey, None);
+    assert_eq!(cfg_page.pages[0].slots[0].audio_path, None);
+}
+
+#[test]
+fn resolve_config_path_ignores_empty_env_vars() {
+    let resolved = resolve_config_path_with(|_| Some(OsString::from("")));
+    assert_eq!(resolved, None);
+}
+
+#[test]
+fn validate_rejects_zero_grid_dimensions_and_blank_hotkey_and_non_finite_volume() {
+    let mut bad_page = Page::new("p1", "Main");
+    bad_page.cols = 0;
+    let cfg_zero_cols = AppConfig {
+        pages: vec![bad_page],
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg_zero_cols.validate(),
+        Err(ValidationError::InvalidGridDimensions {
+            page_id: "p1".to_string(),
+            rows: DEFAULT_PAGE_ROWS,
+            cols: 0,
+        })
+    );
+
+    let mut slot = SoundSlot::new("s1", "One");
+    slot.hotkey = Some(HotkeyBinding::new("   "));
+    let mut page_blank_hk = Page::new("p1", "Main");
+    page_blank_hk.slots.push(slot);
+    let cfg_blank_hk = AppConfig {
+        pages: vec![page_blank_hk],
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg_blank_hk.validate(),
+        Err(ValidationError::BlankHotkey {
+            target: "pages[0].slots[0].hotkey".to_string(),
+        })
+    );
+
+    let mut inf_slot = SoundSlot::new("s1", "One");
+    inf_slot.volume = f32::INFINITY;
+    let mut page_inf = Page::new("p1", "Main");
+    page_inf.slots.push(inf_slot);
+    let cfg_inf = AppConfig {
+        pages: vec![page_inf],
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg_inf.validate(),
+        Err(ValidationError::InvalidVolume {
+            target: "pages[0].slots[0].volume".to_string(),
+        })
+    );
+}
