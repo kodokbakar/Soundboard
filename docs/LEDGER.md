@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Repository bootstrap (`.opencode` and `AGENTS.md` configured; awaiting Git & Cargo initialization).
+- **Current Objective**: Cargo & Rust project initialization (`feat/init`). Git initialized on `main`.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -12,6 +12,7 @@
 
 | ID / Ref | Task | Owner | Branch / Worktree | Status | Evidence / Next |
 | --- | --- | --- | --- | --- | --- |
+| `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `developer` | `feat/init` / `../soundboard-KB-wt/init` | `WIP` | Dispatched to `developer` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
@@ -19,6 +20,7 @@ Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
 | Ref | Decision / Reason |
 | --- | --- |
+| `init-git` | Initialized Git repository on default branch `main` (`159f2e4`). |
 
 ## Rules
 - Read this ledger before starting or resuming work.
