@@ -14,7 +14,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `integrator` | `main` (merged `feat/init`) | `DONE` | Merged `842128f` → `bf739fe`; `tester` PASS, `reviewer` APPROVE; `cargo test`/`clippy`/`fmt`/`build` pass on `main` |
 | `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `integrator` | `main` (merged `feat/phase1-domain-config`) | `DONE` | Merged `ca0f802` → `680a5b0`; `tester` PASS (21 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
-| `phase-2` | Phase 2 — Core Audio Engine & Output Selection (v0.2) | `researcher` / `planner` | `feat/phase2-audio-engine` / `../soundboard-KB-wt/phase2-audio-engine` | `WIP` | Researching `rodio 0.23` + `cpal 0.18` APIs & preparing Phase 2 plan |
+| `phase-2` | Phase 2 — Core Audio Engine & Output Selection (v0.2) | `developer` / `tester` / `reviewer` | `feat/phase2-audio-engine` / `../soundboard-KB-wt/phase2-audio-engine` | `WIP` | Commits `2487269` + `47a6b75`: `tester` PASS (33 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
