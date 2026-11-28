@@ -1,0 +1,76 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "orchestrator",
+  "agent": {
+    "orchestrator": {
+      "mode": "primary",
+      "model": "9router/ag/gemini-4-hydrogen-high",
+      "description": "Main orchestrator coordinating multi-agent issue pipelines"
+    },
+    "brainstorm": {
+      "mode": "primary",
+      "model": "9router/ag/gemini-4-hydrogen-high",
+      "description": "Brainstorm ideas and create GitHub issues"
+    },
+    "architect": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-high",
+      "description": "System architecture, module contracts, and implementation design"
+    },
+    "planner": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-high",
+      "description": "Turns requests into scoped, verifiable implementation plans"
+    },
+    "debugger": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-high",
+      "description": "Reproduces bugs, isolates root cause, and authors failing regression tests"
+    },
+    "reviewer": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-high",
+      "description": "Evidence-based code review against AGENTS.md rules"
+    },
+    "developer": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-medium",
+      "description": "Implements features and bug fixes in isolated worktrees"
+    },
+    "tester": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-medium",
+      "description": "Runs test suites, authors edge-case tests, and verifies worktree integrity"
+    },
+    "integrator": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-medium",
+      "description": "Merges approved branches into main after explicit human owner approval"
+    },
+    "researcher": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-low",
+      "description": "On-demand technical research answering questions with citations"
+    },
+    "explorer": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-low",
+      "description": "Fast codebase exploration, dependency mapping, and call-graph tracing"
+    },
+    "triage": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-low",
+      "description": "Triage incoming requests and bug reports into clear scopes"
+    },
+    "analyst": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-low",
+      "description": "Requirements analysis and scope boundaries formulation"
+    },
+    "docs-writer": {
+      "mode": "subagent",
+      "model": "9router/ag/gemini-4-hydrogen-low",
+      "description": "Updates documentation, specs, and guides after change approval"
+    }
+  }
+}
