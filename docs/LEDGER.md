@@ -13,7 +13,7 @@
 | ID / Ref | Task | Owner | Branch / Worktree | Status | Evidence / Next |
 | --- | --- | --- | --- | --- | --- |
 | `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `integrator` | `main` (merged `feat/init`) | `DONE` | Merged `842128f` → `bf739fe`; `tester` PASS, `reviewer` APPROVE; `cargo test`/`clippy`/`fmt`/`build` pass on `main` |
-| `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `developer` / `tester` / `reviewer` | `feat/phase1-domain-config` / `../soundboard-KB-wt/phase1-domain-config` | `WIP` | Commits `b3571c4` + `6eb52dd`: `tester` PASS (20 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
+| `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `planner` | `feat/phase1-domain-config` / `../soundboard-KB-wt/phase1-domain-config` | `WIP` | Aligning domain schema with `ROADMAP.md` (`AppConfig`, `Page`, `SoundSlot`, `HotkeyBinding`, `AudioRoutingConfig`) |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
