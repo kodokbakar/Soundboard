@@ -12,7 +12,7 @@
 
 | ID / Ref | Task | Owner | Branch / Worktree | Status | Evidence / Next |
 | --- | --- | --- | --- | --- | --- |
-| `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `developer` | `feat/init` / `../soundboard-KB-wt/init` | `WIP` | Dispatched to `developer` |
+| `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `developer` | `feat/init` / `../soundboard-KB-wt/init` | `WIP` | Commit `842128f`: `tester` PASS, `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
