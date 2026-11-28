@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phase 1 — Core Domain Model & Configuration (v0.1) complete on `main`. Ready for Phase 2 planning/implementation when requested.
+- **Current Objective**: Phase 2 — Core Audio Engine & Output Selection (v0.2) (`feat/phase2-audio-engine`).
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -14,6 +14,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `integrator` | `main` (merged `feat/init`) | `DONE` | Merged `842128f` → `bf739fe`; `tester` PASS, `reviewer` APPROVE; `cargo test`/`clippy`/`fmt`/`build` pass on `main` |
 | `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `integrator` | `main` (merged `feat/phase1-domain-config`) | `DONE` | Merged `ca0f802` → `680a5b0`; `tester` PASS (21 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
+| `phase-2` | Phase 2 — Core Audio Engine & Output Selection (v0.2) | `researcher` / `planner` | `feat/phase2-audio-engine` / `../soundboard-KB-wt/phase2-audio-engine` | `WIP` | Researching `rodio 0.23` + `cpal 0.18` APIs & preparing Phase 2 plan |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
