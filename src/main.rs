@@ -27,7 +27,11 @@ impl eframe::App for SoundboardApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Soundboard");
-            ui.label(format!("Pads configured: {}", self.config.pads.len()));
+            ui.label(format!(
+                "Pages: {} | Sound slots: {}",
+                self.config.pages.len(),
+                self.config.total_slots()
+            ));
             if let Some(warning) = &self.config_warning {
                 ui.colored_label(egui::Color32::YELLOW, warning);
             }

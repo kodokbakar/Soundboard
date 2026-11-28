@@ -185,7 +185,7 @@ pub fn save_to_path(path: &Path, config: &AppConfig) -> Result<(), ConfigError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AudioConfig, SoundPad};
+    use crate::model::{AudioRoutingConfig, HotkeyBinding, Page, SoundSlot};
 
     struct TempDirGuard {
         path: PathBuf,
@@ -329,18 +329,22 @@ mod tests {
         let dir = TempDirGuard::new("roundtrip");
         let path = dir.path.join("nested").join("config.json");
 
-        let mut pad = SoundPad::new("horn", "Airhorn");
-        pad.hotkey = Some("Ctrl+1".to_string());
-        pad.volume = 0.75;
-        pad.audio_path = Some(PathBuf::from("sounds/horn.wav"));
+        let mut slot = SoundSlot::new("horn", "Airhorn");
+        slot.hotkey = Some(HotkeyBinding::new("Ctrl+1"));
+        slot.volume = 0.75;
+        slot.audio_path = Some(PathBuf::from("sounds/horn.wav"));
+
+        let mut page = Page::new("main", "Main");
+        page.slots.push(slot);
 
         let cfg = AppConfig {
             schema_version: 1,
-            audio: AudioConfig {
+            audio: AudioRoutingConfig {
                 output_device: Some("Headphones".to_string()),
                 master_volume: 0.9,
             },
-            pads: vec![pad],
+            pages: vec![page],
+            silence_hotkey: Some(HotkeyBinding::new("Escape")),
         };
 
         save_to_path(&path, &cfg).expect("save should succeed");
@@ -365,17 +369,22 @@ mod tests {
         let dir = TempDirGuard::new("invalid-save");
         let path = dir.path.join("config.json");
 
+        let mut slot = SoundSlot::new("s1", "No Path");
+        slot.audio_path = Some(PathBuf::from("   "));
+        let mut page = Page::new("p1", "Main");
+        page.slots.push(slot);
+
         let invalid = AppConfig {
-            pads: vec![SoundPad::new("", "No ID")],
+            pages: vec![page],
             ..Default::default()
         };
 
         let res = save_to_path(&path, &invalid);
         assert!(matches!(
             res,
-            Err(ConfigError::Validation(ValidationError::EmptyPadId {
-                index: 0
-            }))
+            Err(ConfigError::Validation(
+                ValidationError::BlankOptionalField { ref target }
+            )) if target == "pages[0].slots[0].audio_path"
         ));
         assert!(!path.exists());
     }

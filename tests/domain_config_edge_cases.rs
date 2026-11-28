@@ -8,8 +8,8 @@ use soundboard_kb::config::{
     ConfigError, load_from_path, load_or_default, resolve_config_path_with,
 };
 use soundboard_kb::model::{
-    AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_VOLUME, MAX_VOLUME, MIN_VOLUME, SoundPad,
-    ValidationError,
+    AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_PAGE_COLS, DEFAULT_PAGE_ROWS, DEFAULT_VOLUME,
+    HotkeyBinding, MAX_VOLUME, MIN_VOLUME, Page, SoundSlot, ValidationError,
 };
 
 struct TempDirGuard {
@@ -60,22 +60,30 @@ fn load_or_default_returns_parse_error_and_preserves_corrupt_file() {
 }
 
 #[test]
-fn load_from_path_rejects_duplicate_pad_ids_in_json() {
+fn load_from_path_rejects_cross_page_duplicate_slot_ids_in_json() {
     let dir = TempDirGuard::new("dup-ids");
     let path = dir.path.join("config.json");
     let json = r#"{
         "schema_version": 1,
-        "pads": [
-            { "id": "airhorn", "label": "Horn 1" },
-            { "id": " airhorn ", "label": "Horn 2" }
+        "pages": [
+            {
+                "id": "page-1",
+                "name": "Page 1",
+                "slots": [{ "id": "airhorn", "label": "Horn 1" }]
+            },
+            {
+                "id": "page-2",
+                "name": "Page 2",
+                "slots": [{ "id": " airhorn ", "label": "Horn 2" }]
+            }
         ]
     }"#;
     fs::write(&path, json).unwrap();
 
-    let err = load_from_path(&path).expect_err("duplicate pad IDs should fail validation");
+    let err = load_from_path(&path).expect_err("duplicate slot IDs should fail validation");
     assert!(matches!(
         err,
-        ConfigError::Validation(ValidationError::DuplicatePadId { ref id }) if id == "airhorn"
+        ConfigError::Validation(ValidationError::DuplicateSlotId { ref id }) if id == "airhorn"
     ));
 }
 
@@ -89,12 +97,20 @@ fn load_from_path_normalizes_out_of_range_volumes_and_blank_optionals() {
             "output_device": "   ",
             "master_volume": 2.5
         },
-        "pads": [
+        "silence_hotkey": { "shortcut": "   " },
+        "pages": [
             {
-                "id": "  pad-1 ",
-                "label": "  Bell ",
-                "hotkey": "  ",
-                "volume": -0.5
+                "id": "  page-1 ",
+                "name": "  Main ",
+                "slots": [
+                    {
+                        "id": "  slot-1 ",
+                        "label": "  Bell ",
+                        "audio_path": "   ",
+                        "hotkey": { "shortcut": "  " },
+                        "volume": -0.5
+                    }
+                ]
             }
         ]
     }"#;
@@ -103,11 +119,16 @@ fn load_from_path_normalizes_out_of_range_volumes_and_blank_optionals() {
     let cfg = load_from_path(&path).expect("out-of-range finite volumes should normalize");
     assert_eq!(cfg.audio.output_device, None);
     assert_eq!(cfg.audio.master_volume, MAX_VOLUME);
-    assert_eq!(cfg.pads.len(), 1);
-    assert_eq!(cfg.pads[0].id, "pad-1");
-    assert_eq!(cfg.pads[0].label, "Bell");
-    assert_eq!(cfg.pads[0].hotkey, None);
-    assert_eq!(cfg.pads[0].volume, MIN_VOLUME);
+    assert_eq!(cfg.silence_hotkey, None);
+    assert_eq!(cfg.pages.len(), 1);
+    assert_eq!(cfg.pages[0].id, "page-1");
+    assert_eq!(cfg.pages[0].name, "Main");
+    assert_eq!(cfg.pages[0].slots.len(), 1);
+    assert_eq!(cfg.pages[0].slots[0].id, "slot-1");
+    assert_eq!(cfg.pages[0].slots[0].label, "Bell");
+    assert_eq!(cfg.pages[0].slots[0].audio_path, None);
+    assert_eq!(cfg.pages[0].slots[0].hotkey, None);
+    assert_eq!(cfg.pages[0].slots[0].volume, MIN_VOLUME);
 }
 
 #[test]
@@ -121,15 +142,22 @@ fn partial_json_deserializes_via_serde_defaults() {
     assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
     assert_eq!(cfg.audio.master_volume, DEFAULT_VOLUME);
 
-    let partial_pad = dir.path.join("partial_pad.json");
-    fs::write(&partial_pad, r#"{"pads":[{"id":"bell","label":"Bell"}]}"#).unwrap();
+    let partial_page = dir.path.join("partial_page.json");
+    fs::write(
+        &partial_page,
+        r#"{"pages":[{"id":"main","name":"Main","slots":[{"id":"bell","label":"Bell"}]}]}"#,
+    )
+    .unwrap();
 
-    let cfg_pad = load_from_path(&partial_pad).expect("partial pad JSON should deserialize");
-    assert_eq!(cfg_pad.schema_version, CONFIG_SCHEMA_VERSION);
-    assert_eq!(cfg_pad.pads.len(), 1);
-    assert_eq!(cfg_pad.pads[0].volume, DEFAULT_VOLUME);
-    assert_eq!(cfg_pad.pads[0].hotkey, None);
-    assert_eq!(cfg_pad.pads[0].audio_path, None);
+    let cfg_page = load_from_path(&partial_page).expect("partial page JSON should deserialize");
+    assert_eq!(cfg_page.schema_version, CONFIG_SCHEMA_VERSION);
+    assert_eq!(cfg_page.pages.len(), 1);
+    assert_eq!(cfg_page.pages[0].rows, DEFAULT_PAGE_ROWS);
+    assert_eq!(cfg_page.pages[0].cols, DEFAULT_PAGE_COLS);
+    assert_eq!(cfg_page.pages[0].slots.len(), 1);
+    assert_eq!(cfg_page.pages[0].slots[0].volume, DEFAULT_VOLUME);
+    assert_eq!(cfg_page.pages[0].slots[0].hotkey, None);
+    assert_eq!(cfg_page.pages[0].slots[0].audio_path, None);
 }
 
 #[test]
@@ -139,28 +167,49 @@ fn resolve_config_path_ignores_empty_env_vars() {
 }
 
 #[test]
-fn validate_rejects_non_finite_pad_volume_and_whitespace_duplicate_ids() {
-    let mut pad = SoundPad::new("p1", "One");
-    pad.volume = f32::INFINITY;
+fn validate_rejects_zero_grid_dimensions_and_blank_hotkey_and_non_finite_volume() {
+    let mut bad_page = Page::new("p1", "Main");
+    bad_page.cols = 0;
+    let cfg_zero_cols = AppConfig {
+        pages: vec![bad_page],
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg_zero_cols.validate(),
+        Err(ValidationError::InvalidGridDimensions {
+            page_id: "p1".to_string(),
+            rows: DEFAULT_PAGE_ROWS,
+            cols: 0,
+        })
+    );
+
+    let mut slot = SoundSlot::new("s1", "One");
+    slot.hotkey = Some(HotkeyBinding::new("   "));
+    let mut page_blank_hk = Page::new("p1", "Main");
+    page_blank_hk.slots.push(slot);
+    let cfg_blank_hk = AppConfig {
+        pages: vec![page_blank_hk],
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg_blank_hk.validate(),
+        Err(ValidationError::BlankHotkey {
+            target: "pages[0].slots[0].hotkey".to_string(),
+        })
+    );
+
+    let mut inf_slot = SoundSlot::new("s1", "One");
+    inf_slot.volume = f32::INFINITY;
+    let mut page_inf = Page::new("p1", "Main");
+    page_inf.slots.push(inf_slot);
     let cfg_inf = AppConfig {
-        pads: vec![pad],
+        pages: vec![page_inf],
         ..Default::default()
     };
     assert_eq!(
         cfg_inf.validate(),
         Err(ValidationError::InvalidVolume {
-            target: "pads[0].volume".to_string(),
-        })
-    );
-
-    let cfg_ws_dup = AppConfig {
-        pads: vec![SoundPad::new("p1", "One"), SoundPad::new(" p1 ", "Two")],
-        ..Default::default()
-    };
-    assert_eq!(
-        cfg_ws_dup.validate(),
-        Err(ValidationError::DuplicatePadId {
-            id: "p1".to_string(),
+            target: "pages[0].slots[0].volume".to_string(),
         })
     );
 }

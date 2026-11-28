@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +8,8 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const MIN_VOLUME: f32 = 0.0;
 pub const MAX_VOLUME: f32 = 1.0;
 pub const DEFAULT_VOLUME: f32 = 1.0;
+pub const DEFAULT_PAGE_ROWS: u16 = 3;
+pub const DEFAULT_PAGE_COLS: u16 = 4;
 
 fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
@@ -15,6 +17,14 @@ fn default_schema_version() -> u32 {
 
 fn default_volume() -> f32 {
     DEFAULT_VOLUME
+}
+
+fn default_rows() -> u16 {
+    DEFAULT_PAGE_ROWS
+}
+
+fn default_cols() -> u16 {
+    DEFAULT_PAGE_COLS
 }
 
 pub fn clamp_volume(value: f32) -> f32 {
@@ -30,30 +40,33 @@ pub struct AppConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
-    pub audio: AudioConfig,
+    pub audio: AudioRoutingConfig,
     #[serde(default)]
-    pub pads: Vec<SoundPad>,
+    pub pages: Vec<Page>,
+    #[serde(default)]
+    pub silence_hotkey: Option<HotkeyBinding>,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
-            audio: AudioConfig::default(),
-            pads: Vec::new(),
+            audio: AudioRoutingConfig::default(),
+            pages: Vec::new(),
+            silence_hotkey: None,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AudioConfig {
+pub struct AudioRoutingConfig {
     #[serde(default)]
     pub output_device: Option<String>,
     #[serde(default = "default_volume")]
     pub master_volume: f32,
 }
 
-impl Default for AudioConfig {
+impl Default for AudioRoutingConfig {
     fn default() -> Self {
         Self {
             output_device: None,
@@ -63,18 +76,42 @@ impl Default for AudioConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SoundPad {
+pub struct Page {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_rows")]
+    pub rows: u16,
+    #[serde(default = "default_cols")]
+    pub cols: u16,
+    #[serde(default)]
+    pub slots: Vec<SoundSlot>,
+}
+
+impl Page {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            rows: DEFAULT_PAGE_ROWS,
+            cols: DEFAULT_PAGE_COLS,
+            slots: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundSlot {
     pub id: String,
     pub label: String,
     #[serde(default)]
     pub audio_path: Option<PathBuf>,
     #[serde(default)]
-    pub hotkey: Option<String>,
+    pub hotkey: Option<HotkeyBinding>,
     #[serde(default = "default_volume")]
     pub volume: f32,
 }
 
-impl SoundPad {
+impl SoundSlot {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -86,14 +123,58 @@ impl SoundPad {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyBinding {
+    pub shortcut: String,
+}
+
+impl HotkeyBinding {
+    pub fn new(shortcut: impl Into<String>) -> Self {
+        Self {
+            shortcut: shortcut.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValidationError {
-    UnsupportedSchemaVersion { found: u32, supported: u32 },
-    InvalidVolume { target: String },
-    EmptyPadId { index: usize },
-    DuplicatePadId { id: String },
-    EmptyPadLabel { id: String },
-    BlankOptionalField { target: String },
+    UnsupportedSchemaVersion {
+        found: u32,
+        supported: u32,
+    },
+    InvalidVolume {
+        target: String,
+    },
+    EmptyPageId {
+        index: usize,
+    },
+    DuplicatePageId {
+        id: String,
+    },
+    EmptyPageName {
+        id: String,
+    },
+    InvalidGridDimensions {
+        page_id: String,
+        rows: u16,
+        cols: u16,
+    },
+    EmptySlotId {
+        page_id: String,
+        index: usize,
+    },
+    DuplicateSlotId {
+        id: String,
+    },
+    EmptySlotLabel {
+        id: String,
+    },
+    BlankOptionalField {
+        target: String,
+    },
+    BlankHotkey {
+        target: String,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -111,11 +192,32 @@ impl fmt::Display for ValidationError {
                     "invalid volume for {target} (must be finite within {MIN_VOLUME}..={MAX_VOLUME})"
                 )
             }
-            Self::EmptyPadId { index } => write!(f, "pad at index {index} has an empty id"),
-            Self::DuplicatePadId { id } => write!(f, "duplicate pad id: {id}"),
-            Self::EmptyPadLabel { id } => write!(f, "pad '{id}' has an empty label"),
+            Self::EmptyPageId { index } => write!(f, "page at index {index} has an empty id"),
+            Self::DuplicatePageId { id } => write!(f, "duplicate page id: {id}"),
+            Self::EmptyPageName { id } => write!(f, "page '{id}' has an empty name"),
+            Self::InvalidGridDimensions {
+                page_id,
+                rows,
+                cols,
+            } => {
+                write!(
+                    f,
+                    "page '{page_id}' has invalid grid dimensions ({rows}x{cols})"
+                )
+            }
+            Self::EmptySlotId { page_id, index } => {
+                write!(
+                    f,
+                    "slot at index {index} in page '{page_id}' has an empty id"
+                )
+            }
+            Self::DuplicateSlotId { id } => write!(f, "duplicate slot id: {id}"),
+            Self::EmptySlotLabel { id } => write!(f, "slot '{id}' has an empty label"),
             Self::BlankOptionalField { target } => {
                 write!(f, "optional field {target} must not be blank")
+            }
+            Self::BlankHotkey { target } => {
+                write!(f, "hotkey {target} must not be blank")
             }
         }
     }
@@ -130,20 +232,48 @@ fn normalize_optional_string(opt: &mut Option<String>) {
         .filter(|s| !s.is_empty());
 }
 
+fn normalize_optional_hotkey(opt: &mut Option<HotkeyBinding>) {
+    *opt = opt.take().and_then(|mut hk| {
+        hk.shortcut = hk.shortcut.trim().to_string();
+        if hk.shortcut.is_empty() {
+            None
+        } else {
+            Some(hk)
+        }
+    });
+}
+
+fn is_blank_path(path: &Path) -> bool {
+    path.to_string_lossy().trim().is_empty()
+}
+
 fn is_valid_volume(value: f32) -> bool {
     value.is_finite() && (MIN_VOLUME..=MAX_VOLUME).contains(&value)
 }
 
 impl AppConfig {
+    pub fn total_slots(&self) -> usize {
+        self.pages.iter().map(|page| page.slots.len()).sum()
+    }
+
     pub fn normalize(&mut self) {
         normalize_optional_string(&mut self.audio.output_device);
         self.audio.master_volume = clamp_volume(self.audio.master_volume);
+        normalize_optional_hotkey(&mut self.silence_hotkey);
 
-        for pad in &mut self.pads {
-            pad.id = pad.id.trim().to_string();
-            pad.label = pad.label.trim().to_string();
-            normalize_optional_string(&mut pad.hotkey);
-            pad.volume = clamp_volume(pad.volume);
+        for page in &mut self.pages {
+            page.id = page.id.trim().to_string();
+            page.name = page.name.trim().to_string();
+
+            for slot in &mut page.slots {
+                slot.id = slot.id.trim().to_string();
+                slot.label = slot.label.trim().to_string();
+                if slot.audio_path.as_deref().is_some_and(is_blank_path) {
+                    slot.audio_path = None;
+                }
+                normalize_optional_hotkey(&mut slot.hotkey);
+                slot.volume = clamp_volume(slot.volume);
+            }
         }
     }
 
@@ -169,33 +299,77 @@ impl AppConfig {
             });
         }
 
-        let mut seen_ids = HashSet::with_capacity(self.pads.len());
-        for (index, pad) in self.pads.iter().enumerate() {
-            let trimmed_id = pad.id.trim();
-            if trimmed_id.is_empty() {
-                return Err(ValidationError::EmptyPadId { index });
+        if let Some(silence) = &self.silence_hotkey
+            && silence.shortcut.trim().is_empty()
+        {
+            return Err(ValidationError::BlankHotkey {
+                target: "silence_hotkey".to_string(),
+            });
+        }
+
+        let mut seen_page_ids = HashSet::with_capacity(self.pages.len());
+        let mut seen_slot_ids = HashSet::with_capacity(self.total_slots());
+
+        for (pi, page) in self.pages.iter().enumerate() {
+            let trimmed_page_id = page.id.trim();
+            if trimmed_page_id.is_empty() {
+                return Err(ValidationError::EmptyPageId { index: pi });
             }
-            if !seen_ids.insert(trimmed_id) {
-                return Err(ValidationError::DuplicatePadId {
-                    id: trimmed_id.to_string(),
+            if !seen_page_ids.insert(trimmed_page_id) {
+                return Err(ValidationError::DuplicatePageId {
+                    id: trimmed_page_id.to_string(),
                 });
             }
-            if pad.label.trim().is_empty() {
-                return Err(ValidationError::EmptyPadLabel {
-                    id: trimmed_id.to_string(),
+            if page.name.trim().is_empty() {
+                return Err(ValidationError::EmptyPageName {
+                    id: trimmed_page_id.to_string(),
                 });
             }
-            if let Some(hotkey) = &pad.hotkey
-                && hotkey.trim().is_empty()
-            {
-                return Err(ValidationError::BlankOptionalField {
-                    target: format!("pads[{index}].hotkey"),
+            if page.rows == 0 || page.cols == 0 {
+                return Err(ValidationError::InvalidGridDimensions {
+                    page_id: trimmed_page_id.to_string(),
+                    rows: page.rows,
+                    cols: page.cols,
                 });
             }
-            if !is_valid_volume(pad.volume) {
-                return Err(ValidationError::InvalidVolume {
-                    target: format!("pads[{index}].volume"),
-                });
+
+            for (si, slot) in page.slots.iter().enumerate() {
+                let trimmed_slot_id = slot.id.trim();
+                if trimmed_slot_id.is_empty() {
+                    return Err(ValidationError::EmptySlotId {
+                        page_id: trimmed_page_id.to_string(),
+                        index: si,
+                    });
+                }
+                if !seen_slot_ids.insert(trimmed_slot_id) {
+                    return Err(ValidationError::DuplicateSlotId {
+                        id: trimmed_slot_id.to_string(),
+                    });
+                }
+                if slot.label.trim().is_empty() {
+                    return Err(ValidationError::EmptySlotLabel {
+                        id: trimmed_slot_id.to_string(),
+                    });
+                }
+                if let Some(audio_path) = &slot.audio_path
+                    && is_blank_path(audio_path)
+                {
+                    return Err(ValidationError::BlankOptionalField {
+                        target: format!("pages[{pi}].slots[{si}].audio_path"),
+                    });
+                }
+                if let Some(hotkey) = &slot.hotkey
+                    && hotkey.shortcut.trim().is_empty()
+                {
+                    return Err(ValidationError::BlankHotkey {
+                        target: format!("pages[{pi}].slots[{si}].hotkey"),
+                    });
+                }
+                if !is_valid_volume(slot.volume) {
+                    return Err(ValidationError::InvalidVolume {
+                        target: format!("pages[{pi}].slots[{si}].volume"),
+                    });
+                }
             }
         }
 
@@ -213,8 +387,15 @@ mod tests {
         assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(cfg.audio.output_device, None);
         assert_eq!(cfg.audio.master_volume, DEFAULT_VOLUME);
-        assert!(cfg.pads.is_empty());
+        assert!(cfg.pages.is_empty());
+        assert_eq!(cfg.silence_hotkey, None);
+        assert_eq!(cfg.total_slots(), 0);
         assert_eq!(cfg.validate(), Ok(()));
+
+        let page = Page::new("main", "Main");
+        assert_eq!(page.rows, DEFAULT_PAGE_ROWS);
+        assert_eq!(page.cols, DEFAULT_PAGE_COLS);
+        assert!(page.slots.is_empty());
     }
 
     #[test]
@@ -231,27 +412,49 @@ mod tests {
 
     #[test]
     fn normalize_trims_and_clamps_fields() {
-        let mut pad = SoundPad::new("  pad-1  ", "  Airhorn ");
-        pad.hotkey = Some("   ".to_string());
-        pad.volume = 1.75;
+        let mut slot1 = SoundSlot::new("  slot-1  ", "  Airhorn ");
+        slot1.audio_path = Some(PathBuf::from("   "));
+        slot1.hotkey = Some(HotkeyBinding::new("   "));
+        slot1.volume = 1.75;
+
+        let mut slot2 = SoundSlot::new("slot-2", "Bell");
+        slot2.audio_path = Some(PathBuf::from("sounds/bell.wav"));
+        slot2.hotkey = Some(HotkeyBinding::new("  Ctrl+2 "));
+
+        let mut page = Page::new("  page-1 ", "  Main Page  ");
+        page.slots = vec![slot1, slot2];
 
         let mut cfg = AppConfig {
             schema_version: CONFIG_SCHEMA_VERSION,
-            audio: AudioConfig {
+            audio: AudioRoutingConfig {
                 output_device: Some("  Speakers  ".to_string()),
                 master_volume: f32::NAN,
             },
-            pads: vec![pad],
+            pages: vec![page],
+            silence_hotkey: Some(HotkeyBinding::new("  Escape  ")),
         };
 
         cfg.normalize();
 
         assert_eq!(cfg.audio.output_device.as_deref(), Some("Speakers"));
         assert_eq!(cfg.audio.master_volume, DEFAULT_VOLUME);
-        assert_eq!(cfg.pads[0].id, "pad-1");
-        assert_eq!(cfg.pads[0].label, "Airhorn");
-        assert_eq!(cfg.pads[0].hotkey, None);
-        assert_eq!(cfg.pads[0].volume, MAX_VOLUME);
+        assert_eq!(cfg.silence_hotkey, Some(HotkeyBinding::new("Escape")));
+        assert_eq!(cfg.pages[0].id, "page-1");
+        assert_eq!(cfg.pages[0].name, "Main Page");
+        assert_eq!(cfg.pages[0].slots[0].id, "slot-1");
+        assert_eq!(cfg.pages[0].slots[0].label, "Airhorn");
+        assert_eq!(cfg.pages[0].slots[0].audio_path, None);
+        assert_eq!(cfg.pages[0].slots[0].hotkey, None);
+        assert_eq!(cfg.pages[0].slots[0].volume, MAX_VOLUME);
+        assert_eq!(
+            cfg.pages[0].slots[1].audio_path,
+            Some(PathBuf::from("sounds/bell.wav"))
+        );
+        assert_eq!(
+            cfg.pages[0].slots[1].hotkey,
+            Some(HotkeyBinding::new("Ctrl+2"))
+        );
+        assert_eq!(cfg.total_slots(), 2);
         assert_eq!(cfg.validate(), Ok(()));
     }
 
@@ -299,55 +502,117 @@ mod tests {
         );
 
         cfg.audio.master_volume = 0.8;
-        let mut pad = SoundPad::new("p1", "Beep");
-        pad.volume = 1.1;
-        cfg.pads.push(pad);
+        let mut slot = SoundSlot::new("s1", "Beep");
+        slot.volume = 1.1;
+        let mut page = Page::new("p1", "Page 1");
+        page.slots.push(slot);
+        cfg.pages.push(page);
         assert_eq!(
             cfg.validate(),
             Err(ValidationError::InvalidVolume {
-                target: "pads[0].volume".to_string(),
+                target: "pages[0].slots[0].volume".to_string(),
             })
         );
     }
 
     #[test]
-    fn validate_rejects_empty_and_duplicate_pad_ids_and_empty_labels() {
-        let cfg_empty_id = AppConfig {
-            pads: vec![SoundPad::new("  ", "Label")],
+    fn validate_rejects_page_errors() {
+        let cfg_empty_page_id = AppConfig {
+            pages: vec![Page::new("  ", "Main")],
             ..Default::default()
         };
         assert_eq!(
-            cfg_empty_id.validate(),
-            Err(ValidationError::EmptyPadId { index: 0 })
+            cfg_empty_page_id.validate(),
+            Err(ValidationError::EmptyPageId { index: 0 })
         );
 
-        let cfg_dup_id = AppConfig {
-            pads: vec![SoundPad::new("p1", "One"), SoundPad::new("p1", "Two")],
+        let cfg_dup_page_id = AppConfig {
+            pages: vec![Page::new("p1", "One"), Page::new(" p1 ", "Two")],
             ..Default::default()
         };
         assert_eq!(
-            cfg_dup_id.validate(),
-            Err(ValidationError::DuplicatePadId {
+            cfg_dup_page_id.validate(),
+            Err(ValidationError::DuplicatePageId {
                 id: "p1".to_string(),
             })
         );
 
+        let cfg_empty_page_name = AppConfig {
+            pages: vec![Page::new("p1", "   ")],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg_empty_page_name.validate(),
+            Err(ValidationError::EmptyPageName {
+                id: "p1".to_string(),
+            })
+        );
+
+        let mut zero_rows = Page::new("p1", "One");
+        zero_rows.rows = 0;
+        let cfg_bad_dims = AppConfig {
+            pages: vec![zero_rows],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg_bad_dims.validate(),
+            Err(ValidationError::InvalidGridDimensions {
+                page_id: "p1".to_string(),
+                rows: 0,
+                cols: DEFAULT_PAGE_COLS,
+            })
+        );
+    }
+
+    #[test]
+    fn validate_rejects_slot_errors_including_cross_page_duplicates() {
+        let mut page_empty_slot = Page::new("p1", "Page 1");
+        page_empty_slot.slots.push(SoundSlot::new("  ", "Label"));
+        let cfg_empty_slot = AppConfig {
+            pages: vec![page_empty_slot],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg_empty_slot.validate(),
+            Err(ValidationError::EmptySlotId {
+                page_id: "p1".to_string(),
+                index: 0,
+            })
+        );
+
+        let mut p1 = Page::new("p1", "Page 1");
+        p1.slots.push(SoundSlot::new("shared-slot", "One"));
+        let mut p2 = Page::new("p2", "Page 2");
+        p2.slots.push(SoundSlot::new(" shared-slot ", "Two"));
+        let cfg_dup_slot = AppConfig {
+            pages: vec![p1, p2],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg_dup_slot.validate(),
+            Err(ValidationError::DuplicateSlotId {
+                id: "shared-slot".to_string(),
+            })
+        );
+
+        let mut p_empty_label = Page::new("p1", "Page 1");
+        p_empty_label.slots.push(SoundSlot::new("s1", "   "));
         let cfg_empty_label = AppConfig {
-            pads: vec![SoundPad::new("p1", "   ")],
+            pages: vec![p_empty_label],
             ..Default::default()
         };
         assert_eq!(
             cfg_empty_label.validate(),
-            Err(ValidationError::EmptyPadLabel {
-                id: "p1".to_string(),
+            Err(ValidationError::EmptySlotLabel {
+                id: "s1".to_string(),
             })
         );
     }
 
     #[test]
-    fn validate_rejects_blank_optional_fields() {
+    fn validate_rejects_blank_optional_fields_and_blank_hotkeys() {
         let cfg_blank_device = AppConfig {
-            audio: AudioConfig {
+            audio: AudioRoutingConfig {
                 output_device: Some("   ".to_string()),
                 master_volume: 1.0,
             },
@@ -360,16 +625,44 @@ mod tests {
             })
         );
 
-        let mut pad = SoundPad::new("p1", "One");
-        pad.hotkey = Some("".to_string());
-        let cfg_blank_hotkey = AppConfig {
-            pads: vec![pad],
+        let cfg_blank_silence = AppConfig {
+            silence_hotkey: Some(HotkeyBinding::new("   ")),
             ..Default::default()
         };
         assert_eq!(
-            cfg_blank_hotkey.validate(),
+            cfg_blank_silence.validate(),
+            Err(ValidationError::BlankHotkey {
+                target: "silence_hotkey".to_string(),
+            })
+        );
+
+        let mut slot_blank_path = SoundSlot::new("s1", "One");
+        slot_blank_path.audio_path = Some(PathBuf::from("  "));
+        let mut p1 = Page::new("p1", "Page 1");
+        p1.slots.push(slot_blank_path);
+        let cfg_blank_path = AppConfig {
+            pages: vec![p1],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg_blank_path.validate(),
             Err(ValidationError::BlankOptionalField {
-                target: "pads[0].hotkey".to_string(),
+                target: "pages[0].slots[0].audio_path".to_string(),
+            })
+        );
+
+        let mut slot_blank_hk = SoundSlot::new("s1", "One");
+        slot_blank_hk.hotkey = Some(HotkeyBinding::new(""));
+        let mut p2 = Page::new("p1", "Page 1");
+        p2.slots.push(slot_blank_hk);
+        let cfg_blank_hk = AppConfig {
+            pages: vec![p2],
+            ..Default::default()
+        };
+        assert_eq!(
+            cfg_blank_hk.validate(),
+            Err(ValidationError::BlankHotkey {
+                target: "pages[0].slots[0].hotkey".to_string(),
             })
         );
     }
