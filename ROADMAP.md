@@ -22,7 +22,7 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - **Phase 5.1 — Modular Refactoring & Maintainability Split (`DONE`)**
 - **Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta, `DONE`)**
   - JSON export/import with missing-audio detection & relocation, persisted window size/position/maximized state, and destructive action confirmation prompts.
-- **Next:** Phase 7 — Stability Hardening & `v1.0.0` Release.
+- **Next:** Phase 6.1 — Material 3 Expressive UI Redesign, followed by Phase 7 — Stability Hardening & `v1.0.0` Release.
 
 ---
 
@@ -85,6 +85,17 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - [x] Persist window size/position/maximized state and provide confirmation prompts for destructive actions (deleting pages, clearing slots, importing configs).
 - [x] Maintain clean module boundaries (`model`, `config`, `audio`, `hotkey`, `ui`) so future features—such as audio trim, fade in/out, audio effects, or external triggers—can be added as independent modules.
 - **Completion Criteria:** Configurations are portable across machines and the codebase remains cleanly separated by responsibility.
+
+---
+
+## Phase 6.1 — Material 3 Expressive UI Redesign (`NEXT`)
+**Goal:** Redesign the desktop GUI around Material 3 Expressive (`eframe`/`egui` 0.37) using the approved Figma/FigCraft design system (`Soundboard-App.figcraft`: `01 · Tokens & Components`, `02 · Desktop Workspace`, `03 · Modals & Audio Routing`) before `v1.0.0` hardening.
+- [ ] **Design Language & Teal M3 Expressive Palette:** Implement an `egui` desktop adaptation using solid tonal `surfaceContainer*` elevation and crisp strokes (zero blur/drop-shadow hacks) driven by a **Teal** seed palette with 36 semantic `M3 Theme` color roles meeting WCAG AA contrast (`>= 4.5:1` text, `>= 3:1` UI).
+- [ ] **Theme Modes (`Dark` / `Light` / `System`):** Support **Dark**, **Light**, and **System** (OS-following default + runtime theme switcher), persisted via a backward-compatible `#[serde(default)]` field in `AppConfig`.
+- [ ] **Top Bar Layout — Variant A (Approved):** Build a single-row primary app bar containing `Silence (Stop All)`, `Output Device` selector, `Routing (+N)` button, `Mic: Live/Muted` toggle, thick expressive `Master Volume` slider, `Quick Search (Ctrl+F)` pill input, `Config ▾` popover trigger, and `Theme` selector. House secondary/infrequent controls (**Global Silence Hotkey**, **Local Silence Hotkey** with `Record/Set/Clear`, **Export JSON**, **Import JSON**, and **System/Dark/Light** segmented selector) inside the `Config ▾` popover to keep the `1024×720` top bar uncluttered.
+- [ ] **Sound Pad Grid & Component Tokens:** Implement corner radius morphing (`20dp` idle -> `12dp` active `Playing`/`Paused`), tonal + stroke + status-badge pairing (never color-only), inline `Pause`/`Resume` & `Stop` pill controls on active pads, separate metadata pill chips (`G:`, `L:`, `LOOP`, `STOP OTHERS`, `MISSING`), and auto-contrast text/chips for custom pad colors.
+- [ ] **Modals & Responsive Layout:** Style modal/dialog containers (`Edit Sound Slot`, `Page Settings`, `Missing Audio Files`, `Confirmation Dialog`, `Audio Routing & Mic Passthrough`) with `28dp` corner radius, and ensure responsive adaptation down to compact window sizes (`320×240` min).
+- **Completion Criteria:** All UI views match the approved Variant A layout and Teal M3 Expressive tokens across Dark, Light, and System themes, `AppConfig` remains backward-compatible, and all Cargo checks (`cargo check --all-targets`, `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`) pass.
 
 ---
 
