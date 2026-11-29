@@ -19,7 +19,7 @@
 | `phase-4` | Phase 4 — Global/Local Hotkeys & Quick Search (v0.4) | `integrator` | `main` (merged `feat/phase4-hotkeys-search`) | `DONE` | Merged `85feb65` → `597ec06`; `tester` PASS (57 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `fix-phase4-ux` | Fix Phase 4 Global/Local Hotkey separation, Ctrl+F/click-only Quick Search trigger, and Backspace/Ins/Del/Numpad capture | `integrator` | `main` (merged `fix/phase4-hotkey-search-ui`) | `DONE` | Merged `7c3372d` → `b1deee7`; `tester` PASS (65 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-5` | Phase 5 — Advanced Audio Routing (v0.5) | `integrator` | `main` (merged `feat/phase5-audio-routing`) | `DONE` | Merged `23bd0f6` → `177ba38`; `tester` PASS (75 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
-| `fix-numpad-distinction` | Distinguish Numpad keys (e.g. Numpad1) from main-keyboard keys (e.g. 1) in capture and local/global hotkeys | `researcher` / `debugger` | `fix/numpad-key-distinction` / `../soundboard-KB-wt/fix-numpad-distinction` | `WIP` | Investigating `eframe 0.37` / `egui-winit` / `winit` numpad key events & authoring failing regression test |
+| `fix-numpad-distinction` | Distinguish Numpad keys (e.g. Numpad1) from main-keyboard keys (e.g. 1) in capture and local/global hotkeys | `developer` / `tester` / `reviewer` | `fix/numpad-key-distinction` / `../soundboard-KB-wt/fix-numpad-distinction` | `WIP` | Commits `0345695` + `0740e4d` + `2031887`: `tester` PASS (81 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
