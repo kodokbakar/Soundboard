@@ -252,6 +252,39 @@ pub fn format_hotkey_from_egui(key: egui::Key, modifiers: egui::Modifiers) -> Op
     Some(parts.join("+"))
 }
 
+pub fn format_hotkey_from_egui_with_origin(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    is_numpad: bool,
+) -> Option<String> {
+    if is_numpad {
+        let numpad_name = match key {
+            egui::Key::Num0 => Some("Numpad0"),
+            egui::Key::Num1 => Some("Numpad1"),
+            egui::Key::Num2 => Some("Numpad2"),
+            egui::Key::Num3 => Some("Numpad3"),
+            egui::Key::Num4 => Some("Numpad4"),
+            egui::Key::Num5 => Some("Numpad5"),
+            egui::Key::Num6 => Some("Numpad6"),
+            egui::Key::Num7 => Some("Numpad7"),
+            egui::Key::Num8 => Some("Numpad8"),
+            egui::Key::Num9 => Some("Numpad9"),
+            egui::Key::Plus => Some("NumpadAdd"),
+            egui::Key::Minus => Some("NumpadSubtract"),
+            egui::Key::Slash => Some("NumpadDivide"),
+            egui::Key::Period => Some("NumpadDecimal"),
+            egui::Key::Enter => Some("NumpadEnter"),
+            _ => None,
+        };
+        if let Some(key_name) = numpad_name {
+            let mut parts = modifier_prefix(modifiers);
+            parts.push(key_name);
+            return Some(parts.join("+"));
+        }
+    }
+    format_hotkey_from_egui(key, modifiers)
+}
+
 pub fn format_hotkey_from_text(text: &str, modifiers: egui::Modifiers) -> Option<String> {
     if text == "*" {
         let mut parts = modifier_prefix(modifiers);
@@ -478,6 +511,25 @@ impl HotkeyRegistry {
         None
     }
 
+    pub fn match_local_with_origin(
+        &self,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+        is_numpad: bool,
+    ) -> Option<HotkeyAction> {
+        for (hotkey, action) in &self.local_bindings {
+            if self.registered.contains_key(hotkey) {
+                continue;
+            }
+            if modifiers_match(hotkey.mods, modifiers)
+                && key_matches_code_with_origin(key, hotkey.key, is_numpad)
+            {
+                return Some(action.clone());
+            }
+        }
+        None
+    }
+
     pub fn match_local_text(&self, text: &str, modifiers: egui::Modifiers) -> Option<HotkeyAction> {
         if text != "*" {
             return None;
@@ -554,16 +606,16 @@ fn key_matches_code(key: egui::Key, code: Code) -> bool {
             | (egui::Key::X, Code::KeyX)
             | (egui::Key::Y, Code::KeyY)
             | (egui::Key::Z, Code::KeyZ)
-            | (egui::Key::Num0, Code::Digit0 | Code::Numpad0)
-            | (egui::Key::Num1, Code::Digit1 | Code::Numpad1)
-            | (egui::Key::Num2, Code::Digit2 | Code::Numpad2)
-            | (egui::Key::Num3, Code::Digit3 | Code::Numpad3)
-            | (egui::Key::Num4, Code::Digit4 | Code::Numpad4)
-            | (egui::Key::Num5, Code::Digit5 | Code::Numpad5)
-            | (egui::Key::Num6, Code::Digit6 | Code::Numpad6)
-            | (egui::Key::Num7, Code::Digit7 | Code::Numpad7)
-            | (egui::Key::Num8, Code::Digit8 | Code::Numpad8)
-            | (egui::Key::Num9, Code::Digit9 | Code::Numpad9)
+            | (egui::Key::Num0, Code::Digit0)
+            | (egui::Key::Num1, Code::Digit1)
+            | (egui::Key::Num2, Code::Digit2)
+            | (egui::Key::Num3, Code::Digit3)
+            | (egui::Key::Num4, Code::Digit4)
+            | (egui::Key::Num5, Code::Digit5)
+            | (egui::Key::Num6, Code::Digit6)
+            | (egui::Key::Num7, Code::Digit7)
+            | (egui::Key::Num8, Code::Digit8)
+            | (egui::Key::Num9, Code::Digit9)
             | (egui::Key::F1, Code::F1)
             | (egui::Key::F2, Code::F2)
             | (egui::Key::F3, Code::F3)
@@ -627,6 +679,306 @@ fn key_matches_code(key: egui::Key, code: Code) -> bool {
             | (egui::Key::OpenBracket, Code::BracketLeft)
             | (egui::Key::CloseBracket, Code::BracketRight)
     )
+}
+
+fn key_matches_code_with_origin(key: egui::Key, code: Code, is_numpad: bool) -> bool {
+    if is_numpad {
+        matches!(
+            (key, code),
+            (egui::Key::Num0, Code::Numpad0)
+                | (egui::Key::Num1, Code::Numpad1)
+                | (egui::Key::Num2, Code::Numpad2)
+                | (egui::Key::Num3, Code::Numpad3)
+                | (egui::Key::Num4, Code::Numpad4)
+                | (egui::Key::Num5, Code::Numpad5)
+                | (egui::Key::Num6, Code::Numpad6)
+                | (egui::Key::Num7, Code::Numpad7)
+                | (egui::Key::Num8, Code::Numpad8)
+                | (egui::Key::Num9, Code::Numpad9)
+                | (egui::Key::Plus, Code::NumpadAdd)
+                | (egui::Key::Minus, Code::NumpadSubtract)
+                | (egui::Key::Slash, Code::NumpadDivide)
+                | (egui::Key::Period, Code::NumpadDecimal)
+                | (egui::Key::Enter, Code::NumpadEnter)
+        )
+    } else {
+        matches!(
+            (key, code),
+            (egui::Key::A, Code::KeyA)
+                | (egui::Key::B, Code::KeyB)
+                | (egui::Key::C, Code::KeyC)
+                | (egui::Key::D, Code::KeyD)
+                | (egui::Key::E, Code::KeyE)
+                | (egui::Key::F, Code::KeyF)
+                | (egui::Key::G, Code::KeyG)
+                | (egui::Key::H, Code::KeyH)
+                | (egui::Key::I, Code::KeyI)
+                | (egui::Key::J, Code::KeyJ)
+                | (egui::Key::K, Code::KeyK)
+                | (egui::Key::L, Code::KeyL)
+                | (egui::Key::M, Code::KeyM)
+                | (egui::Key::N, Code::KeyN)
+                | (egui::Key::O, Code::KeyO)
+                | (egui::Key::P, Code::KeyP)
+                | (egui::Key::Q, Code::KeyQ)
+                | (egui::Key::R, Code::KeyR)
+                | (egui::Key::S, Code::KeyS)
+                | (egui::Key::T, Code::KeyT)
+                | (egui::Key::U, Code::KeyU)
+                | (egui::Key::V, Code::KeyV)
+                | (egui::Key::W, Code::KeyW)
+                | (egui::Key::X, Code::KeyX)
+                | (egui::Key::Y, Code::KeyY)
+                | (egui::Key::Z, Code::KeyZ)
+                | (egui::Key::Num0, Code::Digit0)
+                | (egui::Key::Num1, Code::Digit1)
+                | (egui::Key::Num2, Code::Digit2)
+                | (egui::Key::Num3, Code::Digit3)
+                | (egui::Key::Num4, Code::Digit4)
+                | (egui::Key::Num5, Code::Digit5)
+                | (egui::Key::Num6, Code::Digit6)
+                | (egui::Key::Num7, Code::Digit7)
+                | (egui::Key::Num8, Code::Digit8)
+                | (egui::Key::Num9, Code::Digit9)
+                | (egui::Key::F1, Code::F1)
+                | (egui::Key::F2, Code::F2)
+                | (egui::Key::F3, Code::F3)
+                | (egui::Key::F4, Code::F4)
+                | (egui::Key::F5, Code::F5)
+                | (egui::Key::F6, Code::F6)
+                | (egui::Key::F7, Code::F7)
+                | (egui::Key::F8, Code::F8)
+                | (egui::Key::F9, Code::F9)
+                | (egui::Key::F10, Code::F10)
+                | (egui::Key::F11, Code::F11)
+                | (egui::Key::F12, Code::F12)
+                | (egui::Key::F13, Code::F13)
+                | (egui::Key::F14, Code::F14)
+                | (egui::Key::F15, Code::F15)
+                | (egui::Key::F16, Code::F16)
+                | (egui::Key::F17, Code::F17)
+                | (egui::Key::F18, Code::F18)
+                | (egui::Key::F19, Code::F19)
+                | (egui::Key::F20, Code::F20)
+                | (egui::Key::F21, Code::F21)
+                | (egui::Key::F22, Code::F22)
+                | (egui::Key::F23, Code::F23)
+                | (egui::Key::F24, Code::F24)
+                | (egui::Key::F25, Code::F25)
+                | (egui::Key::F26, Code::F26)
+                | (egui::Key::F27, Code::F27)
+                | (egui::Key::F28, Code::F28)
+                | (egui::Key::F29, Code::F29)
+                | (egui::Key::F30, Code::F30)
+                | (egui::Key::F31, Code::F31)
+                | (egui::Key::F32, Code::F32)
+                | (egui::Key::F33, Code::F33)
+                | (egui::Key::F34, Code::F34)
+                | (egui::Key::F35, Code::F35)
+                | (egui::Key::Escape, Code::Escape)
+                | (egui::Key::Tab, Code::Tab)
+                | (egui::Key::Backspace, Code::Backspace)
+                | (egui::Key::Enter, Code::Enter)
+                | (egui::Key::Space, Code::Space)
+                | (egui::Key::Insert, Code::Insert)
+                | (egui::Key::Delete, Code::Delete)
+                | (egui::Key::Home, Code::Home)
+                | (egui::Key::End, Code::End)
+                | (egui::Key::PageUp, Code::PageUp)
+                | (egui::Key::PageDown, Code::PageDown)
+                | (egui::Key::ArrowUp, Code::ArrowUp)
+                | (egui::Key::ArrowDown, Code::ArrowDown)
+                | (egui::Key::ArrowLeft, Code::ArrowLeft)
+                | (egui::Key::ArrowRight, Code::ArrowRight)
+                | (egui::Key::Comma, Code::Comma)
+                | (egui::Key::Period, Code::Period)
+                | (egui::Key::Slash, Code::Slash)
+                | (egui::Key::Backslash, Code::Backslash)
+                | (egui::Key::Semicolon, Code::Semicolon)
+                | (egui::Key::Quote, Code::Quote)
+                | (egui::Key::Backtick, Code::Backquote)
+                | (egui::Key::Minus, Code::Minus)
+                | (egui::Key::Plus | egui::Key::Equals, Code::Equal)
+                | (egui::Key::OpenBracket, Code::BracketLeft)
+                | (egui::Key::CloseBracket, Code::BracketRight)
+        )
+    }
+}
+
+#[cfg(windows)]
+mod win_numpad {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::ffi::c_void;
+
+    use eframe::egui;
+
+    const WH_KEYBOARD: i32 = 2;
+    const HC_ACTION: i32 = 0;
+    const MAX_QUEUED_ORIGINS: usize = 64;
+
+    type HookProc = Option<unsafe extern "system" fn(i32, usize, isize) -> isize>;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowsHookExW(
+            id_hook: i32,
+            lpfn: HookProc,
+            hmod: *mut c_void,
+            dw_thread_id: u32,
+        ) -> *mut c_void;
+        fn CallNextHookEx(hhk: *mut c_void, n_code: i32, w_param: usize, l_param: isize) -> isize;
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    thread_local! {
+        static HOOK_INSTALLED: Cell<bool> = const { Cell::new(false) };
+        static KEY_ORIGINS: RefCell<VecDeque<(egui::Key, bool)>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    fn classify_vk(vk: usize, lparam: isize) -> Option<(egui::Key, bool)> {
+        let is_extended = (lparam as usize & 0x0100_0000) != 0;
+        match vk {
+            0x60 => Some((egui::Key::Num0, true)),
+            0x61 => Some((egui::Key::Num1, true)),
+            0x62 => Some((egui::Key::Num2, true)),
+            0x63 => Some((egui::Key::Num3, true)),
+            0x64 => Some((egui::Key::Num4, true)),
+            0x65 => Some((egui::Key::Num5, true)),
+            0x66 => Some((egui::Key::Num6, true)),
+            0x67 => Some((egui::Key::Num7, true)),
+            0x68 => Some((egui::Key::Num8, true)),
+            0x69 => Some((egui::Key::Num9, true)),
+            0x6B => Some((egui::Key::Plus, true)),
+            0x6D => Some((egui::Key::Minus, true)),
+            0x6E => Some((egui::Key::Period, true)),
+            0x6F => Some((egui::Key::Slash, true)),
+            0x0D => Some((egui::Key::Enter, is_extended)),
+            0x30 => Some((egui::Key::Num0, false)),
+            0x31 => Some((egui::Key::Num1, false)),
+            0x32 => Some((egui::Key::Num2, false)),
+            0x33 => Some((egui::Key::Num3, false)),
+            0x34 => Some((egui::Key::Num4, false)),
+            0x35 => Some((egui::Key::Num5, false)),
+            0x36 => Some((egui::Key::Num6, false)),
+            0x37 => Some((egui::Key::Num7, false)),
+            0x38 => Some((egui::Key::Num8, false)),
+            0x39 => Some((egui::Key::Num9, false)),
+            0xBD => Some((egui::Key::Minus, false)),
+            0xBE => Some((egui::Key::Period, false)),
+            0xBF => Some((egui::Key::Slash, false)),
+            0xBB => Some((egui::Key::Equals, false)),
+            _ => None,
+        }
+    }
+
+    unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: usize, lparam: isize) -> isize {
+        if code == HC_ACTION
+            && (lparam as usize & (1usize << 31)) == 0
+            && let Some(entry) = classify_vk(wparam, lparam)
+        {
+            KEY_ORIGINS.with(|q| {
+                if let Ok(mut queue) = q.try_borrow_mut() {
+                    if queue.len() >= MAX_QUEUED_ORIGINS {
+                        queue.pop_front();
+                    }
+                    queue.push_back(entry);
+                }
+            });
+        }
+        unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
+    }
+
+    pub fn install_hook() {
+        HOOK_INSTALLED.with(|installed| {
+            if installed.get() {
+                return;
+            }
+            let tid = unsafe { GetCurrentThreadId() };
+            let hook = unsafe {
+                SetWindowsHookExW(
+                    WH_KEYBOARD,
+                    Some(keyboard_hook_proc),
+                    core::ptr::null_mut(),
+                    tid,
+                )
+            };
+            if !hook.is_null() {
+                installed.set(true);
+            }
+        });
+    }
+
+    pub fn consume_origin(key: egui::Key) -> bool {
+        let queued = KEY_ORIGINS.with(|q| {
+            if let Ok(mut queue) = q.try_borrow_mut()
+                && let Some(pos) = queue.iter().position(|(k, _)| *k == key)
+            {
+                return queue.remove(pos).map(|(_, is_numpad)| is_numpad);
+            }
+            None
+        });
+        if let Some(is_numpad) = queued {
+            return is_numpad;
+        }
+
+        let numpad_vk = match key {
+            egui::Key::Num0 => Some(0x60),
+            egui::Key::Num1 => Some(0x61),
+            egui::Key::Num2 => Some(0x62),
+            egui::Key::Num3 => Some(0x63),
+            egui::Key::Num4 => Some(0x64),
+            egui::Key::Num5 => Some(0x65),
+            egui::Key::Num6 => Some(0x66),
+            egui::Key::Num7 => Some(0x67),
+            egui::Key::Num8 => Some(0x68),
+            egui::Key::Num9 => Some(0x69),
+            egui::Key::Plus => Some(0x6B),
+            egui::Key::Minus => Some(0x6D),
+            egui::Key::Period => Some(0x6E),
+            egui::Key::Slash => Some(0x6F),
+            _ => None,
+        };
+        if let Some(vk) = numpad_vk {
+            return unsafe { GetAsyncKeyState(vk) } < 0;
+        }
+        false
+    }
+
+    pub fn clear_origins() {
+        KEY_ORIGINS.with(|q| {
+            if let Ok(mut queue) = q.try_borrow_mut() {
+                queue.clear();
+            }
+        });
+    }
+}
+
+pub fn install_windows_numpad_hook() {
+    #[cfg(windows)]
+    win_numpad::install_hook();
+}
+
+pub fn consume_os_key_origin(key: egui::Key) -> bool {
+    #[cfg(windows)]
+    {
+        win_numpad::consume_origin(key)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        false
+    }
+}
+
+pub fn clear_os_key_origins() {
+    #[cfg(windows)]
+    win_numpad::clear_origins();
 }
 
 #[cfg(test)]
@@ -701,5 +1053,64 @@ mod tests {
         assert_eq!(parse_hotkey("np0").unwrap().key, Code::Numpad0);
         assert!(parse_hotkey("Ctrl+").is_err());
         assert!(parse_hotkey("+").is_err());
+    }
+
+    #[test]
+    fn format_hotkey_from_egui_with_origin_distinguishes_numpad_and_main() {
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Num1, egui::Modifiers::NONE, true)
+                .as_deref(),
+            Some("Numpad1")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Num1, egui::Modifiers::CTRL, true)
+                .as_deref(),
+            Some("Ctrl+Numpad1")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Num1, egui::Modifiers::NONE, false)
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Slash, egui::Modifiers::NONE, true)
+                .as_deref(),
+            Some("NumpadDivide")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Slash, egui::Modifiers::NONE, false)
+                .as_deref(),
+            Some("Slash")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Period, egui::Modifiers::NONE, true)
+                .as_deref(),
+            Some("NumpadDecimal")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Period, egui::Modifiers::NONE, false)
+                .as_deref(),
+            Some("Period")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Minus, egui::Modifiers::NONE, true)
+                .as_deref(),
+            Some("NumpadSubtract")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Minus, egui::Modifiers::NONE, false)
+                .as_deref(),
+            Some("Minus")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Enter, egui::Modifiers::NONE, true)
+                .as_deref(),
+            Some("NumpadEnter")
+        );
+        assert_eq!(
+            format_hotkey_from_egui_with_origin(egui::Key::Enter, egui::Modifiers::NONE, false)
+                .as_deref(),
+            Some("Enter")
+        );
     }
 }

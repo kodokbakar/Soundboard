@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -7,8 +7,9 @@ use eframe::egui;
 use crate::audio::{AudioCommand, AudioEngine, AudioEvent, OutputConfigRequest};
 use crate::config::{load_startup_config, save_to_path};
 use crate::hotkey::{
-    HotkeyAction, HotkeyBackend, HotkeyRegistry, OsHotkeyBackend, format_hotkey_from_egui,
-    format_hotkey_from_text, parse_hotkey,
+    HotkeyAction, HotkeyBackend, HotkeyRegistry, OsHotkeyBackend, clear_os_key_origins,
+    consume_os_key_origin, format_hotkey_from_egui_with_origin, format_hotkey_from_text,
+    install_windows_numpad_hook, parse_hotkey,
 };
 use crate::model::{
     AppConfig, DEFAULT_VOLUME, HotkeyBinding, INPUT_BUFFER_PRESETS, MAX_PAGE_GRID_DIM,
@@ -94,6 +95,7 @@ pub struct SoundboardApp {
     pub search_query: String,
     pub selected_search_index: usize,
     focus_search_requested: bool,
+    pub pending_key_origins_for_test: VecDeque<(egui::Key, bool)>,
 }
 
 impl Default for SoundboardApp {
@@ -104,6 +106,7 @@ impl Default for SoundboardApp {
 
 impl SoundboardApp {
     pub fn from_startup() -> Self {
+        install_windows_numpad_hook();
         let (config, config_path, config_warning) = load_startup_config();
         let audio = Some(AudioEngine::spawn(config.audio.clone()));
         let mut app = Self::with_parts(config, config_path, config_warning, audio);
@@ -162,6 +165,7 @@ impl SoundboardApp {
             search_query: String::new(),
             selected_search_index: 0,
             focus_search_requested: false,
+            pending_key_origins_for_test: VecDeque::new(),
         };
         app.sync_hotkeys();
         app
@@ -1621,7 +1625,9 @@ impl SoundboardApp {
                     }
                 });
 
-                ui.small("Supports Backspace, Insert, Delete, Numpad0..9, Numpad+, etc.");
+                ui.small(
+                    "Supports Backspace, Insert, Delete, Numpad0..9 (distinct from 0..9), etc.",
+                );
 
                 ui.add(
                     egui::Slider::new(&mut editor.volume, 0.0..=1.0)
@@ -2027,6 +2033,26 @@ impl SoundboardApp {
         }
     }
 
+    pub fn queue_key_origin_for_test(&mut self, key: egui::Key, is_numpad: bool) {
+        self.pending_key_origins_for_test
+            .push_back((key, is_numpad));
+    }
+
+    fn take_key_origin(&mut self, key: egui::Key) -> bool {
+        if let Some(pos) = self
+            .pending_key_origins_for_test
+            .iter()
+            .position(|(k, _)| *k == key)
+        {
+            return self
+                .pending_key_origins_for_test
+                .remove(pos)
+                .map(|(_, is_numpad)| is_numpad)
+                .unwrap_or(false);
+        }
+        consume_os_key_origin(key)
+    }
+
     pub fn handle_hotkey_capture(&mut self, ctx: &egui::Context) -> bool {
         let Some(target) = self.capturing_hotkey else {
             return false;
@@ -2054,7 +2080,10 @@ impl SoundboardApp {
                     cancelled = true;
                     break;
                 }
-                if let Some(formatted) = format_hotkey_from_egui(*key, *modifiers) {
+                let is_numpad = self.take_key_origin(*key);
+                if let Some(formatted) =
+                    format_hotkey_from_egui_with_origin(*key, *modifiers, is_numpad)
+                {
                     captured = Some(formatted);
                     break;
                 }
@@ -2205,7 +2234,11 @@ impl SoundboardApp {
                 ..
             } = event
             {
-                if let Some(action) = self.hotkey_registry.match_local(*key, *modifiers) {
+                let is_numpad = self.take_key_origin(*key);
+                if let Some(action) = self
+                    .hotkey_registry
+                    .match_local_with_origin(*key, *modifiers, is_numpad)
+                {
                     match action {
                         HotkeyAction::SilenceAll => self.silence_all(),
                         HotkeyAction::PlaySlot { slot_id } => self.play_slot(&slot_id),
@@ -2254,6 +2287,8 @@ impl SoundboardApp {
         self.render_slot_editor_modal(ui);
         self.render_page_settings_modal(ui);
         self.render_routing_window(ui.ctx());
+        self.pending_key_origins_for_test.clear();
+        clear_os_key_origins();
     }
 }
 
