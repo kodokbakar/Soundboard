@@ -446,3 +446,167 @@ fn legacy_unpositioned_slot_assign_preserves_label_and_remove_page_closes_slot_e
     assert!(app.slot_editor.is_none());
     assert!(app.config.pages.is_empty());
 }
+
+#[test]
+fn stop_others_on_play_chained_and_cyclic_triggers_and_dangling_cleanup() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Main"));
+    let p1 = app.add_page(Some("Triggers"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("a.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("b.wav"));
+    app.assign_audio_file_to_cell(p1, 0, PathBuf::from("c.wav"));
+
+    let s_a = app.config.pages[p0].slots[0].id.clone();
+    let s_b = app.config.pages[p0].slots[1].id.clone();
+    let s_c = app.config.pages[p1].slots[0].id.clone();
+
+    // Create an unassigned slot with stop_others_on_play = true: playing it must NOT silence s_a.
+    app.open_slot_editor(p0, 2);
+    {
+        let ed = app.slot_editor.as_mut().unwrap();
+        ed.label = "NoFile".to_string();
+        ed.stop_others_on_play = true;
+    }
+    app.save_slot_editor().unwrap();
+    let s_nofile = app.config.pages[p0].slots[2].id.clone();
+
+    app.play_slot(&s_a);
+    poll_until(&mut app, |a| a.playing_slots.contains(&s_a));
+
+    app.play_slot(&s_nofile);
+    assert!(app.audio_error.is_some());
+    assert!(app.playing_slots.contains(&s_a));
+
+    // Configure s_b to stop_others_on_play and trigger s_c; s_c triggers s_b (cycle!).
+    app.config.pages[p0].slots[1].stop_others_on_play = true;
+    app.config.pages[p0].slots[1].trigger_slot_id = Some(s_c.clone());
+    app.config.pages[p1].slots[0].trigger_slot_id = Some(s_b.clone());
+
+    app.play_slot(&s_b);
+    poll_until(&mut app, |a| {
+        a.playing_slots.contains(&s_b) && a.playing_slots.contains(&s_c)
+    });
+    assert!(!app.playing_slots.contains(&s_a));
+    // s_a was stopped, s_b and s_c each played once (no infinite loop).
+    assert_eq!(controls.lock().unwrap().players.len(), 3);
+
+    // Removing page p1 cleans up dangling trigger_slot_id on s_b.
+    app.remove_page(p1);
+    assert_eq!(app.config.pages[p0].slots[1].trigger_slot_id, None);
+
+    // Point s_a -> s_b, then clear s_b -> cleans up dangling trigger_slot_id on s_a.
+    app.config.pages[p0].slots[0].trigger_slot_id = Some(s_b);
+    app.clear_slot_at(p0, 1);
+    assert_eq!(app.config.pages[p0].slots[0].trigger_slot_id, None);
+}
+
+#[test]
+fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
+    let dir = TempDirGuard::new("phase4-ui");
+    let config_path = dir.path.join("config.json");
+    let (backend, _) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(config_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Effects"));
+    let p1 = app.add_page(Some("Music"));
+
+    // Invalid hotkey in slot editor is rejected without closing modal.
+    app.open_slot_editor(p0, 0);
+    {
+        let ed = app.slot_editor.as_mut().unwrap();
+        ed.label = "Airhorn".to_string();
+        ed.audio_path_text = "horn.wav".to_string();
+        ed.hotkey_text = "Invalid+Key+XYZ".to_string();
+    }
+    assert!(app.save_slot_editor().is_err());
+    assert!(app.slot_editor.is_some());
+
+    // Valid hotkey + stop_others_on_play saves and persists.
+    app.slot_editor.as_mut().unwrap().hotkey_text = "Ctrl+1".to_string();
+    app.slot_editor.as_mut().unwrap().stop_others_on_play = true;
+    app.save_slot_editor().expect("save valid hotkey");
+    assert_eq!(
+        app.config.pages[p0].slots[0]
+            .hotkey
+            .as_ref()
+            .map(|h| h.shortcut.as_str()),
+        Some("Ctrl+1")
+    );
+
+    // Self-trigger in slot editor is rejected.
+    app.open_slot_editor(p0, 0);
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+    app.slot_editor.as_mut().unwrap().trigger_slot_id = Some(s0_id.clone());
+    assert!(app.save_slot_editor().is_err());
+    app.slot_editor = None;
+
+    // Add a second slot with no audio file and a third on Music page.
+    app.open_slot_editor(p0, 1);
+    app.slot_editor.as_mut().unwrap().label = "Air".to_string();
+    app.save_slot_editor().unwrap();
+
+    app.assign_audio_file_to_cell(p1, 0, PathBuf::from("intro.wav"));
+    app.open_slot_editor(p1, 0);
+    app.slot_editor.as_mut().unwrap().label = "Air Raid".to_string();
+    app.slot_editor.as_mut().unwrap().hotkey_text = "F2".to_string();
+    app.save_slot_editor().unwrap();
+
+    // Silence hotkey validation & persistence.
+    assert!(app.set_silence_hotkey(Some("BadKey!!!")).is_err());
+    app.set_silence_hotkey(Some("  Escape  "))
+        .expect("set silence hotkey");
+    assert_eq!(app.silence_hotkey_text, "Escape");
+    assert_eq!(
+        app.config
+            .silence_hotkey
+            .as_ref()
+            .map(|h| h.shortcut.as_str()),
+        Some("Escape")
+    );
+
+    let loaded = load_from_path(&config_path).expect("reload persisted config");
+    assert_eq!(loaded, app.config);
+
+    // Quick Search ranking: has_audio ranks before no-file even on exact label match ("Air").
+    app.set_search_query("air");
+    let matches = app.search_matches();
+    assert_eq!(matches.len(), 3);
+    assert_eq!(matches[0].label, "Airhorn");
+    assert_eq!(matches[1].label, "Air Raid");
+    assert_eq!(matches[2].label, "Air");
+    assert!(!matches[2].has_audio);
+
+    // Search by hotkey or page name works too.
+    app.set_search_query("f2");
+    assert_eq!(app.search_matches().len(), 1);
+    assert_eq!(app.search_matches()[0].label, "Air Raid");
+
+    // Navigation and playback.
+    app.set_search_query("air");
+    app.move_search_selection(1);
+    assert_eq!(app.selected_search_index, 1);
+    app.move_search_selection(-1);
+    assert_eq!(app.selected_search_index, 0);
+    assert!(app.play_selected_search_match());
+    poll_until(&mut app, |a| a.playing_slots.contains(&s0_id));
+
+    app.clear_search();
+    assert!(app.search_query.is_empty());
+    assert_eq!(app.selected_search_index, 0);
+
+    app.set_silence_hotkey(None).expect("clear silence hotkey");
+    assert_eq!(app.config.silence_hotkey, None);
+    assert!(app.silence_hotkey_text.is_empty());
+}

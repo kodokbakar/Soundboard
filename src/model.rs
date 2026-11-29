@@ -117,6 +117,10 @@ pub struct SoundSlot {
     pub color: Option<[u8; 4]>,
     #[serde(default)]
     pub position: Option<u16>,
+    #[serde(default)]
+    pub stop_others_on_play: bool,
+    #[serde(default)]
+    pub trigger_slot_id: Option<String>,
 }
 
 impl SoundSlot {
@@ -130,6 +134,8 @@ impl SoundSlot {
             looped: false,
             color: None,
             position: None,
+            stop_others_on_play: false,
+            trigger_slot_id: None,
         }
     }
 }
@@ -228,6 +234,9 @@ pub enum ValidationError {
     BlankHotkey {
         target: String,
     },
+    SelfTriggerSlot {
+        slot_id: String,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -271,6 +280,9 @@ impl fmt::Display for ValidationError {
             }
             Self::BlankHotkey { target } => {
                 write!(f, "hotkey {target} must not be blank")
+            }
+            Self::SelfTriggerSlot { slot_id } => {
+                write!(f, "slot '{slot_id}' cannot trigger itself")
             }
         }
     }
@@ -326,6 +338,7 @@ impl AppConfig {
                 }
                 normalize_optional_hotkey(&mut slot.hotkey);
                 slot.volume = clamp_volume(slot.volume);
+                normalize_optional_string(&mut slot.trigger_slot_id);
             }
         }
     }
@@ -422,6 +435,19 @@ impl AppConfig {
                     return Err(ValidationError::InvalidVolume {
                         target: format!("pages[{pi}].slots[{si}].volume"),
                     });
+                }
+                if let Some(trigger_id) = &slot.trigger_slot_id {
+                    let trimmed_trigger = trigger_id.trim();
+                    if trimmed_trigger.is_empty() {
+                        return Err(ValidationError::BlankOptionalField {
+                            target: format!("pages[{pi}].slots[{si}].trigger_slot_id"),
+                        });
+                    }
+                    if trimmed_trigger == trimmed_slot_id {
+                        return Err(ValidationError::SelfTriggerSlot {
+                            slot_id: trimmed_slot_id.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -745,6 +771,8 @@ mod tests {
         assert!(!slot.looped);
         assert_eq!(slot.color, None);
         assert_eq!(slot.position, None);
+        assert!(!slot.stop_others_on_play);
+        assert_eq!(slot.trigger_slot_id, None);
         assert_eq!(cfg.validate(), Ok(()));
     }
 
@@ -754,6 +782,8 @@ mod tests {
         slot.looped = true;
         slot.color = Some([255, 128, 64, 200]);
         slot.position = Some(5);
+        slot.stop_others_on_play = true;
+        slot.trigger_slot_id = Some("s2".to_string());
 
         let mut page = Page::new("p1", "Main");
         page.slots.push(slot.clone());
@@ -765,6 +795,46 @@ mod tests {
         let json = serde_json::to_string(&cfg).expect("serialize");
         let decoded: AppConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded.pages[0].slots[0], slot);
+    }
+
+    #[test]
+    fn normalize_and_validate_trigger_slot_id() {
+        let mut s1 = SoundSlot::new("s1", "First");
+        s1.trigger_slot_id = Some("   ".to_string());
+        let mut s2 = SoundSlot::new("s2", "Second");
+        s2.trigger_slot_id = Some("  s1  ".to_string());
+
+        let mut page = Page::new("p1", "Main");
+        page.slots = vec![s1, s2];
+        let mut cfg = AppConfig {
+            pages: vec![page],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            cfg.validate(),
+            Err(ValidationError::BlankOptionalField {
+                target: "pages[0].slots[0].trigger_slot_id".to_string(),
+            })
+        );
+
+        cfg.normalize();
+        assert_eq!(cfg.pages[0].slots[0].trigger_slot_id, None);
+        assert_eq!(cfg.pages[0].slots[1].trigger_slot_id.as_deref(), Some("s1"));
+        assert_eq!(cfg.validate(), Ok(()));
+
+        // Self-trigger rejected
+        cfg.pages[0].slots[0].trigger_slot_id = Some(" s1 ".to_string());
+        assert_eq!(
+            cfg.validate(),
+            Err(ValidationError::SelfTriggerSlot {
+                slot_id: "s1".to_string(),
+            })
+        );
+
+        // Missing target allowed (non-destructive startup)
+        cfg.pages[0].slots[0].trigger_slot_id = Some("missing-slot".to_string());
+        assert_eq!(cfg.validate(), Ok(()));
     }
 
     #[test]
