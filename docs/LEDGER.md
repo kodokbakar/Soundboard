@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phase 5 (`v0.5`) — Advanced Audio Routing complete on `main`. Ready for Phase 6 planning/implementation when requested.
+- **Current Objective**: Fixing Numpad vs top-row digit key distinction (`fix-numpad-distinction` on `fix/numpad-key-distinction`).
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -19,6 +19,7 @@
 | `phase-4` | Phase 4 — Global/Local Hotkeys & Quick Search (v0.4) | `integrator` | `main` (merged `feat/phase4-hotkeys-search`) | `DONE` | Merged `85feb65` → `597ec06`; `tester` PASS (57 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `fix-phase4-ux` | Fix Phase 4 Global/Local Hotkey separation, Ctrl+F/click-only Quick Search trigger, and Backspace/Ins/Del/Numpad capture | `integrator` | `main` (merged `fix/phase4-hotkey-search-ui`) | `DONE` | Merged `7c3372d` → `b1deee7`; `tester` PASS (65 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-5` | Phase 5 — Advanced Audio Routing (v0.5) | `integrator` | `main` (merged `feat/phase5-audio-routing`) | `DONE` | Merged `23bd0f6` → `177ba38`; `tester` PASS (75 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
+| `fix-numpad-distinction` | Distinguish Numpad keys (e.g. Numpad1) from main-keyboard keys (e.g. 1) in capture and local/global hotkeys | `researcher` / `debugger` | `fix/numpad-key-distinction` / `../soundboard-KB-wt/fix-numpad-distinction` | `WIP` | Investigating `eframe 0.37` / `egui-winit` / `winit` numpad key events & authoring failing regression test |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
