@@ -931,7 +931,7 @@ impl SoundboardApp {
                     egui::TextEdit::singleline(&mut self.search_query)
                         .id(search_id)
                         .desired_width(150.0)
-                        .hint_text("Search (/ or Ctrl+F)"),
+                        .hint_text("Search (Ctrl+F)"),
                 );
                 if search_resp.changed() {
                     self.selected_search_index = 0;
@@ -1773,9 +1773,6 @@ impl SoundboardApp {
             return;
         }
 
-        let mut just_focused_by_slash = false;
-        let mut local_action_fired = false;
-
         for event in &events {
             if let egui::Event::Key {
                 key,
@@ -1790,22 +1787,13 @@ impl SoundboardApp {
                         HotkeyAction::SilenceAll => self.silence_all(),
                         HotkeyAction::PlaySlot { slot_id } => self.play_slot(&slot_id),
                     }
-                    local_action_fired = true;
                     continue;
                 }
 
-                if (*key == egui::Key::F && (modifiers.ctrl || modifiers.mac_cmd) && !modifiers.alt)
-                    || (*key == egui::Key::Slash
-                        && !modifiers.ctrl
-                        && !modifiers.alt
-                        && !modifiers.mac_cmd)
-                {
+                if *key == egui::Key::F && (modifiers.ctrl || modifiers.mac_cmd) && !modifiers.alt {
                     self.focus_search_requested = true;
                     ctx.memory_mut(|m| m.request_focus(search_id));
                     ctx.request_repaint();
-                    if *key == egui::Key::Slash {
-                        just_focused_by_slash = true;
-                    }
                 }
             }
         }
@@ -1819,60 +1807,6 @@ impl SoundboardApp {
                     HotkeyAction::SilenceAll => self.silence_all(),
                     HotkeyAction::PlaySlot { slot_id } => self.play_slot(&slot_id),
                 }
-                local_action_fired = true;
-            }
-        }
-
-        if local_action_fired {
-            return;
-        }
-
-        let no_shortcut_mods =
-            ctx.input(|i| !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.mac_cmd);
-        if no_shortcut_mods {
-            let mut typed_any = false;
-            for event in &events {
-                match event {
-                    egui::Event::Text(text) => {
-                        if just_focused_by_slash && text == "/" {
-                            continue;
-                        }
-                        if !text.trim().is_empty() {
-                            self.search_query.push_str(text);
-                            self.selected_search_index = 0;
-                            typed_any = true;
-                        }
-                    }
-                    egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.trim().is_empty() => {
-                        self.search_query.push_str(text);
-                        self.selected_search_index = 0;
-                        typed_any = true;
-                    }
-                    _ => {}
-                }
-            }
-
-            if typed_any || just_focused_by_slash {
-                if typed_any {
-                    self.focus_search_requested = true;
-                    ctx.memory_mut(|m| m.request_focus(search_id));
-                    ctx.request_repaint();
-                }
-                ctx.input_mut(|i| {
-                    i.events.retain(|e| match e {
-                        egui::Event::Text(t) => {
-                            if just_focused_by_slash && t == "/" {
-                                false
-                            } else {
-                                !typed_any || t.trim().is_empty()
-                            }
-                        }
-                        egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
-                            !typed_any || t.trim().is_empty()
-                        }
-                        _ => true,
-                    });
-                });
             }
         }
     }

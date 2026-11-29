@@ -721,7 +721,7 @@ fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 }
 
 #[test]
-fn headless_quick_search_frame1_typing_focus_and_navigation_guard() {
+fn headless_quick_search_ctrl_f_only_focus_and_navigation_guard() {
     let ctx = egui::Context::default();
     let mut app = SoundboardApp::default();
     let p0 = app.add_page(Some("Main"));
@@ -733,17 +733,45 @@ fn headless_quick_search_frame1_typing_focus_and_navigation_guard() {
     let search_id = egui::Id::unique("quick_search_input");
     assert!(!ctx.memory(|m| m.has_focus(search_id)));
 
-    // Frame 1: direct typing 'a' immediately populates search_query and focuses quick_search_input.
+    // Direct typing 'a' when unfocused does NOT populate search_query or focus quick_search_input.
     run_headless_frame(
         &ctx,
         &mut app,
         vec![egui::Event::Text("a".to_string())],
         egui::Modifiers::NONE,
     );
-    assert_eq!(app.search_query, "a");
+    assert!(app.search_query.is_empty());
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    // Pressing '/' when unfocused does NOT populate search_query or focus quick_search_input.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_press(egui::Key::Slash, egui::Modifiers::NONE),
+            egui::Event::Text("/".to_string()),
+        ],
+        egui::Modifiers::NONE,
+    );
+    assert!(app.search_query.is_empty());
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    // Ctrl+F focuses quick_search_input immediately.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::F, egui::Modifiers::CTRL)],
+        egui::Modifiers::CTRL,
+    );
     assert!(ctx.memory(|m| m.has_focus(search_id)));
 
-    // Frame 2: typing 'i' appends via TextEdit with no duplication ("ai", not "aii").
+    // Subsequent typing 'a' then 'i' populates search_query via TextEdit.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("a".to_string())],
+        egui::Modifiers::NONE,
+    );
     run_headless_frame(
         &ctx,
         &mut app,
@@ -762,35 +790,17 @@ fn headless_quick_search_frame1_typing_focus_and_navigation_guard() {
     assert!(app.search_query.is_empty());
     assert!(!ctx.memory(|m| m.has_focus(search_id)));
 
-    // '/' focuses search without inserting '/'.
+    // Focusing quick_search_input directly (e.g. clicking the search box) allows typing.
+    ctx.memory_mut(|m| m.request_focus(search_id));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    assert!(ctx.memory(|m| m.has_focus(search_id)));
     run_headless_frame(
         &ctx,
         &mut app,
-        vec![
-            key_press(egui::Key::Slash, egui::Modifiers::NONE),
-            egui::Event::Text("/".to_string()),
-        ],
+        vec![egui::Event::Text("b".to_string())],
         egui::Modifiers::NONE,
     );
-    assert!(app.search_query.is_empty());
-    assert!(ctx.memory(|m| m.has_focus(search_id)));
-
-    // Escape again, then Ctrl+F focuses search.
-    run_headless_frame(
-        &ctx,
-        &mut app,
-        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
-        egui::Modifiers::NONE,
-    );
-    assert!(!ctx.memory(|m| m.has_focus(search_id)));
-
-    run_headless_frame(
-        &ctx,
-        &mut app,
-        vec![key_press(egui::Key::F, egui::Modifiers::CTRL)],
-        egui::Modifiers::CTRL,
-    );
-    assert!(ctx.memory(|m| m.has_focus(search_id)));
+    assert_eq!(app.search_query, "b");
 
     // Navigation guard: when another TextEdit is focused and search_query is non-empty,
     // ArrowDown / Enter must NOT hijack Quick Search!
@@ -905,17 +915,31 @@ fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards(
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     let search_id = egui::Id::unique("quick_search_input");
 
-    // Frame 1: IME commit immediately populates search_query and focuses quick_search_input.
+    // IME commit when unfocused does NOT populate search_query or focus quick_search_input.
     run_headless_frame(
         &ctx,
         &mut app,
         vec![egui::Event::Ime(egui::ImeEvent::Commit("be".to_string()))],
         egui::Modifiers::NONE,
     );
-    assert_eq!(app.search_query, "be");
+    assert!(app.search_query.is_empty());
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    // Ctrl+F focuses quick_search_input, and subsequent IME commits populate search_query.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::F, egui::Modifiers::CTRL)],
+        egui::Modifiers::CTRL,
+    );
     assert!(ctx.memory(|m| m.has_focus(search_id)));
 
-    // Frame 2: IME commit 'l' appends via TextEdit without duplication.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("be".to_string()))],
+        egui::Modifiers::NONE,
+    );
     run_headless_frame(
         &ctx,
         &mut app,
@@ -934,7 +958,7 @@ fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards(
     assert!(app.search_query.is_empty());
     assert!(!ctx.memory(|m| m.has_focus(search_id)));
 
-    // Typing 'a' (bound ONLY as a global hotkey) STILL triggers Quick Search locally.
+    // Pressing 'a' (bound ONLY as a global hotkey) does NOT fire locally and does NOT trigger Quick Search.
     run_headless_frame(
         &ctx,
         &mut app,
@@ -944,18 +968,9 @@ fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards(
         ],
         egui::Modifiers::NONE,
     );
-    assert_eq!(app.search_query, "a");
-    assert!(ctx.memory(|m| m.has_focus(search_id)));
-    assert!(controls.lock().unwrap().players.is_empty());
-
-    // Clear search & surrender focus.
-    run_headless_frame(
-        &ctx,
-        &mut app,
-        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
-        egui::Modifiers::NONE,
-    );
     assert!(app.search_query.is_empty());
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+    assert!(controls.lock().unwrap().players.is_empty());
 
     // Pressing 'b' (bound as a local hotkey) fires the local hotkey instead of Quick Search.
     run_headless_frame(
