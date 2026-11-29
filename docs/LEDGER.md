@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phase 0–5.1 (`v0.1`–`v0.5` + modular split) are `DONE` on `main`. Ready for Phase 6 (`v0.8`) when requested.
+- **Current Objective**: Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta) on `feat/phase6-portability-ux`.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -22,6 +22,7 @@
 | `fix-numpad-distinction` | Distinguish Numpad keys (e.g. Numpad1) from main-keyboard keys (e.g. 1) in capture and local/global hotkeys | `integrator` | `main` (merged `fix/numpad-key-distinction`) | `DONE` | Merged `2031887` → `775646e`; `tester` PASS (81 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-5.1` | Phase 5.1 — Modular Refactoring & Maintainability Split (`src/audio/` & `src/ui/`) | `integrator` | `main` (merged `refactor/phase5-1-modular-split`) | `DONE` | Merged `957aee0` → `974def8`; `tester` PASS (81 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `sync-agents-md` | Align `AGENTS.md` §1 Project Profile with current Rust codebase state on `main` (explicit human authorization) | `developer` | `main` (direct commit) | `DONE` | Commit `fee94d4`; `fmt`/`check`/`clippy -D warnings`/`test` (81 passed)/`build` pass on `main` |
+| `phase-6` | Phase 6 — Portability, UX Polish & Extensibility (v0.8 — Beta) | `architect` / `planner` | `feat/phase6-portability-ux` / `../soundboard-KB-wt/phase-6` | `WIP` | Designing portability/export-import/relocation, window geometry persistence, undo/confirmations, and module boundary contracts |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
