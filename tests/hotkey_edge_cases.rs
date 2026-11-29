@@ -396,3 +396,40 @@ fn shared_global_and_local_hotkey_warns_and_avoids_double_firing() {
     // When OS backend registered F1 globally, match_local skips it to prevent double-firing.
     assert_eq!(reg.match_local(egui::Key::F1, egui::Modifiers::NONE), None);
 }
+
+#[test]
+fn local_hotkey_distinguishes_numpad1_from_digit1() {
+    let mut page = Page::new("p1", "Main");
+    let mut numpad_slot = SoundSlot::new("s_numpad1", "Numpad One");
+    numpad_slot.local_hotkey = Some(HotkeyBinding::new("Numpad1"));
+    page.slots.push(numpad_slot);
+
+    let mut cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let mut reg = HotkeyRegistry::without_backend();
+    let warnings = reg.sync_with_config(&cfg);
+    assert!(warnings.is_empty());
+
+    // Pressing main-keyboard '1' (egui::Key::Num1) must NOT trigger a slot bound to "Numpad1".
+    assert_eq!(
+        reg.match_local(egui::Key::Num1, egui::Modifiers::NONE),
+        None
+    );
+
+    // Binding both "Numpad1" and "1" must not conflict, and main-keyboard '1' must hit "1", not "Numpad1".
+    let mut digit_slot = SoundSlot::new("s_digit1", "Digit One");
+    digit_slot.local_hotkey = Some(HotkeyBinding::new("1"));
+    cfg.pages[0].slots.push(digit_slot);
+
+    let warnings = reg.sync_with_config(&cfg);
+    assert!(warnings.is_empty());
+    assert_eq!(
+        reg.match_local(egui::Key::Num1, egui::Modifiers::NONE),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_digit1".to_string()
+        })
+    );
+}
