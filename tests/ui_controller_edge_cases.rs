@@ -6,11 +6,13 @@ use std::thread;
 use std::time::Duration;
 
 use eframe::egui;
+use global_hotkey::hotkey::{Code, HotKey};
 use soundboard_kb::audio::{
     AudioBackend, AudioEngine, AudioPlayer, OutputConfigRequest, OutputOpenResult,
     PassthroughOpenResult,
 };
 use soundboard_kb::config::load_from_path;
+use soundboard_kb::hotkey::{HotkeyBackend, HotkeyRegisterError};
 use soundboard_kb::model::{
     AppConfig, AudioRoutingConfig, InputPassthroughConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM,
     clamp_volume,
@@ -1209,4 +1211,176 @@ fn select_extra_output_as_primary_normalizes_it_out_of_extras() {
     let saved = load_from_path(&cfg_path).expect("load saved config");
     assert_eq!(saved.audio.output_device.as_deref(), Some("Virtual Cable"));
     assert!(saved.audio.extra_output_devices.is_empty());
+}
+
+#[derive(Clone, Default)]
+struct TestHotkeyBackend {
+    registered: Arc<Mutex<Vec<HotKey>>>,
+}
+
+impl HotkeyBackend for TestHotkeyBackend {
+    fn register(&mut self, hotkey: HotKey) -> Result<(), HotkeyRegisterError> {
+        self.registered.lock().unwrap().push(hotkey);
+        Ok(())
+    }
+
+    fn unregister(&mut self, hotkey: HotKey) -> Result<(), String> {
+        self.registered.lock().unwrap().retain(|hk| *hk != hotkey);
+        Ok(())
+    }
+
+    fn poll_pressed_ids(&self) -> Vec<u32> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn headless_numpad_capture_and_local_playback_distinction() {
+    let ctx = egui::Context::default();
+    let (audio_backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine =
+        AudioEngine::spawn_with_backend(move || audio_backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let hk_backend = TestHotkeyBackend::default();
+    let registered_hotkeys = Arc::clone(&hk_backend.registered);
+    app.set_hotkey_backend(Box::new(hk_backend));
+
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("numpad1.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("digit1.wav"));
+    let s_np1 = app.config.pages[p0].slots[0].id.clone();
+    let s_d1 = app.config.pages[p0].slots[1].id.clone();
+
+    // 1. Recording Numpad 1 captures "Numpad1" and registers Code::Numpad1 with backend.
+    app.open_slot_editor(p0, 0);
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::SlotGlobal);
+    app.queue_key_origin_for_test(egui::Key::Num1, true);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num1, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(
+        app.slot_editor.as_ref().unwrap().hotkey_text,
+        "Numpad1".to_string()
+    );
+
+    // Also capture local hotkey "Numpad1" on slot 0 and save.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Num1,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        egui::Modifiers::NONE,
+    );
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::SlotLocal);
+    app.queue_key_origin_for_test(egui::Key::Num1, true);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num1, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(
+        app.slot_editor.as_ref().unwrap().local_hotkey_text,
+        "Numpad1".to_string()
+    );
+    app.save_slot_editor().expect("save slot 0");
+    assert!(
+        registered_hotkeys
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|hk| hk.key == Code::Numpad1)
+    );
+
+    // 2. Recording main-keyboard '1' captures "1".
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Num1,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        egui::Modifiers::NONE,
+    );
+    app.open_slot_editor(p0, 1);
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::SlotLocal);
+    app.queue_key_origin_for_test(egui::Key::Num1, false);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num1, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(
+        app.slot_editor.as_ref().unwrap().local_hotkey_text,
+        "1".to_string()
+    );
+    app.save_slot_editor().expect("save slot 1");
+
+    // Clear global hotkey on slot 0 so local hotkey matching is active for both slots.
+    app.config.pages[p0].slots[0].hotkey = None;
+    app.sync_hotkeys();
+
+    // 3. Pressing main-keyboard '1' triggers ONLY slot 1 ("1"), never slot 0 ("Numpad1").
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Num1,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        egui::Modifiers::NONE,
+    );
+    app.queue_key_origin_for_test(egui::Key::Num1, false);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num1, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    poll_until(&mut app, |a| a.playing_slots.contains(&s_d1));
+    assert!(!app.playing_slots.contains(&s_np1));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // 4. Pressing Numpad 1 triggers ONLY slot 0 ("Numpad1").
+    app.silence_all();
+    poll_until(&mut app, |a| a.playing_slots.is_empty());
+
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: egui::Key::Num1,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        egui::Modifiers::NONE,
+    );
+    app.queue_key_origin_for_test(egui::Key::Num1, true);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num1, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    poll_until(&mut app, |a| a.playing_slots.contains(&s_np1));
+    assert!(!app.playing_slots.contains(&s_d1));
 }

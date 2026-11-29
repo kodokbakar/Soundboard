@@ -433,3 +433,67 @@ fn local_hotkey_distinguishes_numpad1_from_digit1() {
         })
     );
 }
+
+#[test]
+fn match_local_with_origin_distinguishes_numpad_and_main_keys() {
+    let mut page = Page::new("p1", "Main");
+    let mut s_np1 = SoundSlot::new("s_np1", "Numpad 1");
+    s_np1.local_hotkey = Some(HotkeyBinding::new("Numpad1"));
+    let mut s_d1 = SoundSlot::new("s_d1", "Digit 1");
+    s_d1.local_hotkey = Some(HotkeyBinding::new("1"));
+    let mut s_np_div = SoundSlot::new("s_np_div", "Numpad /");
+    s_np_div.local_hotkey = Some(HotkeyBinding::new("NumpadDivide"));
+    let mut s_slash = SoundSlot::new("s_slash", "Slash");
+    s_slash.local_hotkey = Some(HotkeyBinding::new("Slash"));
+    let mut s_np_dec = SoundSlot::new("s_np_dec", "Numpad .");
+    s_np_dec.local_hotkey = Some(HotkeyBinding::new("NumpadDecimal"));
+    let mut s_period = SoundSlot::new("s_period", "Period");
+    s_period.local_hotkey = Some(HotkeyBinding::new("Period"));
+    page.slots = vec![s_np1, s_d1, s_np_div, s_slash, s_np_dec, s_period];
+
+    let cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let mut reg = HotkeyRegistry::without_backend();
+    let warnings = reg.sync_with_config(&cfg);
+    assert!(warnings.is_empty());
+
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Num1, egui::Modifiers::NONE, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_np1".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Num1, egui::Modifiers::NONE, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_d1".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Slash, egui::Modifiers::NONE, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_np_div".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Slash, egui::Modifiers::NONE, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_slash".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Period, egui::Modifiers::NONE, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_np_dec".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Period, egui::Modifiers::NONE, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s_period".to_string()
+        })
+    );
+}
