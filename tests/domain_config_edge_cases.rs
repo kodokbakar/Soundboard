@@ -263,3 +263,60 @@ fn phase4_legacy_compatibility_normalize_and_trigger_validation() {
     bad_cfg.pages[0].slots[0].trigger_slot_id = Some("nonexistent-slot".to_string());
     assert_eq!(bad_cfg.validate(), Ok(()));
 }
+
+#[test]
+fn local_hotkeys_backward_compat_normalize_and_validate() {
+    let dir = TempDirGuard::new("local-hotkeys");
+    let path = dir.path.join("config.json");
+    let json = r#"{
+        "schema_version": 1,
+        "silence_hotkey": { "shortcut": "  Ctrl+F12  " },
+        "silence_local_hotkey": { "shortcut": "   " },
+        "pages": [{
+            "id": "p1",
+            "name": "Main",
+            "slots": [
+                { "id": "s1", "label": "Legacy" },
+                { "id": "s2", "label": "Local", "local_hotkey": { "shortcut": "  Insert  " } },
+                { "id": "s3", "label": "BlankLocal", "local_hotkey": { "shortcut": "  " } }
+            ]
+        }]
+    }"#;
+    fs::write(&path, json).unwrap();
+
+    let cfg = load_from_path(&path).expect("load and normalize local hotkeys");
+    assert_eq!(cfg.silence_hotkey, Some(HotkeyBinding::new("Ctrl+F12")));
+    assert_eq!(cfg.silence_local_hotkey, None);
+    assert_eq!(cfg.pages[0].slots[0].local_hotkey, None);
+    assert_eq!(
+        cfg.pages[0].slots[1].local_hotkey,
+        Some(HotkeyBinding::new("Insert"))
+    );
+    assert_eq!(cfg.pages[0].slots[2].local_hotkey, None);
+
+    let bad_silence_local = AppConfig {
+        silence_local_hotkey: Some(HotkeyBinding::new("   ")),
+        ..Default::default()
+    };
+    assert_eq!(
+        bad_silence_local.validate(),
+        Err(ValidationError::BlankHotkey {
+            target: "silence_local_hotkey".to_string(),
+        })
+    );
+
+    let mut slot = SoundSlot::new("s1", "One");
+    slot.local_hotkey = Some(HotkeyBinding::new(""));
+    let mut page = Page::new("p1", "Main");
+    page.slots.push(slot);
+    let bad_slot_local = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+    assert_eq!(
+        bad_slot_local.validate(),
+        Err(ValidationError::BlankHotkey {
+            target: "pages[0].slots[0].local_hotkey".to_string(),
+        })
+    );
+}
