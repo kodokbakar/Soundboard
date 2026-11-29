@@ -1,4 +1,4 @@
-﻿use std::fs;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -6,9 +6,15 @@ use std::thread;
 use std::time::Duration;
 
 use eframe::egui;
-use soundboard_kb::audio::{AudioBackend, AudioEngine, AudioPlayer, OutputOpenResult};
+use soundboard_kb::audio::{
+    AudioBackend, AudioEngine, AudioPlayer, OutputConfigRequest, OutputOpenResult,
+    PassthroughOpenResult,
+};
 use soundboard_kb::config::load_from_path;
-use soundboard_kb::model::{AppConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
+use soundboard_kb::model::{
+    AppConfig, AudioRoutingConfig, InputPassthroughConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM,
+    clamp_volume,
+};
 use soundboard_kb::ui::{HotkeyCaptureTarget, SoundboardApp};
 
 struct TempDirGuard {
@@ -97,26 +103,31 @@ impl AudioPlayer for MockPlayer {
 #[derive(Debug, Default)]
 struct MockBackendState {
     devices: Vec<String>,
+    input_devices: Vec<String>,
     fail_paths: Vec<PathBuf>,
     players: Vec<(PathBuf, MockPlayer)>,
+    passthrough_muted: bool,
+    passthrough_volume: f32,
 }
 
 #[derive(Clone)]
 struct MockBackend {
     state: Arc<Mutex<MockBackendState>>,
-    has_output: bool,
+    active_outputs: Vec<String>,
 }
 
 impl MockBackend {
     fn new(devices: Vec<&str>) -> (Self, Arc<Mutex<MockBackendState>>) {
         let state = Arc::new(Mutex::new(MockBackendState {
             devices: devices.into_iter().map(str::to_string).collect(),
+            input_devices: vec!["USB Mic".to_string()],
+            passthrough_volume: 1.0,
             ..Default::default()
         }));
         (
             Self {
                 state: Arc::clone(&state),
-                has_output: false,
+                active_outputs: Vec::new(),
             },
             state,
         )
@@ -130,39 +141,59 @@ impl AudioBackend for MockBackend {
         Ok(self.state.lock().unwrap().devices.clone())
     }
 
-    fn open_output(&mut self, requested: Option<&str>) -> OutputOpenResult {
+    fn list_input_devices(&self) -> Result<Vec<String>, String> {
+        Ok(self.state.lock().unwrap().input_devices.clone())
+    }
+
+    fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
         let guard = self.state.lock().unwrap();
-        if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        self.active_outputs.clear();
+
+        let mut warnings = Vec::new();
+        let mut primary_active = None;
+        if let Some(req) = request
+            .primary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if guard.devices.iter().any(|d| d == req) {
-                self.has_output = true;
-                return OutputOpenResult {
-                    active_device: Some(req.to_string()),
-                    fallback_reason: None,
-                    error: None,
-                };
+                primary_active = Some(req.to_string());
+            } else {
+                warnings.push(format!("missing device '{req}'"));
             }
-            if let Some(first) = guard.devices.first().cloned() {
-                self.has_output = true;
-                return OutputOpenResult {
-                    active_device: Some(first),
-                    fallback_reason: Some(format!("missing device '{req}'")),
-                    error: None,
-                };
-            }
-        } else if let Some(first) = guard.devices.first().cloned() {
-            self.has_output = true;
-            return OutputOpenResult {
-                active_device: Some(first),
-                fallback_reason: None,
-                error: None,
-            };
+        }
+        if primary_active.is_none() {
+            primary_active = guard.devices.first().cloned();
         }
 
-        self.has_output = false;
+        let Some(primary_name) = primary_active else {
+            return OutputOpenResult {
+                active_devices: Vec::new(),
+                primary_active: None,
+                warnings,
+                error: Some("no output devices".to_string()),
+            };
+        };
+
+        self.active_outputs.push(primary_name.clone());
+        for extra in &request.extras {
+            let trimmed = extra.trim();
+            if trimmed.is_empty() || self.active_outputs.iter().any(|d| d == trimmed) {
+                continue;
+            }
+            if guard.devices.iter().any(|d| d == trimmed) {
+                self.active_outputs.push(trimmed.to_string());
+            } else {
+                warnings.push(format!("extra output '{trimmed}' skipped"));
+            }
+        }
+
         OutputOpenResult {
-            active_device: None,
-            fallback_reason: None,
-            error: Some("no output devices".to_string()),
+            active_devices: self.active_outputs.clone(),
+            primary_active: Some(primary_name),
+            warnings,
+            error: None,
         }
     }
 
@@ -171,17 +202,67 @@ impl AudioBackend for MockBackend {
         path: &Path,
         volume: f32,
         looped: bool,
-    ) -> Result<Self::Player, String> {
-        if !self.has_output {
+    ) -> Result<Vec<Self::Player>, String> {
+        if self.active_outputs.is_empty() {
             return Err("no active output".to_string());
         }
         let mut guard = self.state.lock().unwrap();
         if guard.fail_paths.iter().any(|p| p == path) {
             return Err(format!("decode failed for '{}'", path.display()));
         }
-        let player = MockPlayer::new(volume, looped);
-        guard.players.push((path.to_path_buf(), player.clone()));
-        Ok(player)
+        let mut players = Vec::with_capacity(self.active_outputs.len());
+        for _ in &self.active_outputs {
+            let player = MockPlayer::new(volume, looped);
+            guard.players.push((path.to_path_buf(), player.clone()));
+            players.push(player);
+        }
+        Ok(players)
+    }
+
+    fn configure_passthrough(&mut self, config: &InputPassthroughConfig) -> PassthroughOpenResult {
+        let mut guard = self.state.lock().unwrap();
+        guard.passthrough_muted = config.muted;
+        guard.passthrough_volume = clamp_volume(config.volume);
+        if !config.enabled {
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings: Vec::new(),
+                error: None,
+            };
+        }
+        let targets = if config.output_devices.is_empty() {
+            self.active_outputs.clone()
+        } else {
+            config.output_devices.clone()
+        };
+        if targets.is_empty() {
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings: Vec::new(),
+                error: Some("no usable output device available for passthrough".to_string()),
+            };
+        }
+        let input = config
+            .input_device
+            .clone()
+            .or_else(|| guard.input_devices.first().cloned());
+        PassthroughOpenResult {
+            active: true,
+            active_input_device: input,
+            active_output_devices: targets,
+            warnings: Vec::new(),
+            error: None,
+        }
+    }
+
+    fn update_passthrough_controls(&mut self, muted: bool, volume: f32) {
+        let mut guard = self.state.lock().unwrap();
+        guard.passthrough_muted = muted;
+        guard.passthrough_volume = clamp_volume(volume);
     }
 }
 
@@ -205,7 +286,7 @@ fn event_polling_tracks_devices_playback_pause_resume_stop_and_errors() {
         .fail_paths
         .push(PathBuf::from("broken.wav"));
 
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
     let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
 
     poll_until(&mut app, |a| a.devices_loaded);
@@ -244,7 +325,7 @@ fn page_crud_resize_and_remove_stops_playing_slots_and_persists() {
     let dir = TempDirGuard::new("pages");
     let config_path = dir.path.join("config.json");
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
 
     let mut app = SoundboardApp::with_parts(
         AppConfig::default(),
@@ -290,7 +371,7 @@ fn slot_assign_edit_clear_loop_toggle_and_config_round_trip() {
     let dir = TempDirGuard::new("slots");
     let config_path = dir.path.join("config.json");
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
 
     let mut app = SoundboardApp::with_parts(
         AppConfig::default(),
@@ -367,7 +448,7 @@ fn silence_all_device_selection_master_volume_and_missing_audio_path() {
     let dir = TempDirGuard::new("controls");
     let config_path = dir.path.join("config.json");
     let (backend, controls) = MockBackend::new(vec!["Speakers", "Headphones"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
 
     let mut app = SoundboardApp::with_parts(
         AppConfig::default(),
@@ -451,7 +532,7 @@ fn legacy_unpositioned_slot_assign_preserves_label_and_remove_page_closes_slot_e
 #[test]
 fn stop_others_on_play_chained_and_cyclic_triggers_and_dangling_cleanup() {
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
     let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
     poll_until(&mut app, |a| a.devices_loaded);
 
@@ -510,7 +591,7 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
     let dir = TempDirGuard::new("phase4-ui");
     let config_path = dir.path.join("config.json");
     let (backend, _) = MockBackend::new(vec!["Speakers"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
 
     let mut app = SoundboardApp::with_parts(
         AppConfig::default(),
@@ -649,7 +730,7 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
 #[test]
 fn standalone_stop_others_three_hop_trigger_chain_and_self_trigger_guard() {
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
     let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
     poll_until(&mut app, |a| a.devices_loaded);
 
@@ -896,7 +977,7 @@ fn headless_hotkey_capture_records_special_keys_and_escape_cancels() {
 fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards() {
     let ctx = egui::Context::default();
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
-    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
     let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
 
     let p0 = app.add_page(Some("Main"));
@@ -1030,4 +1111,65 @@ fn headless_hotkey_capture_ignores_standalone_modifiers_and_modified_escape() {
     );
     assert_eq!(app.capturing_hotkey, None);
     assert_eq!(app.silence_hotkey_text, "Ctrl+Escape");
+}
+
+#[test]
+fn phase5_routing_controller_and_headless_routing_window() {
+    let dir = TempDirGuard::new("routing");
+    let cfg_path = dir.path.join("config.json");
+    let (backend, controls) = MockBackend::new(vec!["Speakers", "Virtual Cable", "Headphones"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(cfg_path.clone()),
+        None,
+        Some(engine),
+    );
+
+    poll_until(&mut app, |a| a.devices_loaded);
+    assert_eq!(app.available_input_devices, vec!["USB Mic"]);
+    assert_eq!(app.active_output_devices, vec!["Speakers"]);
+
+    // Toggle extra output device and set output buffer frames -> persists & updates engine.
+    app.toggle_extra_output_device("Virtual Cable");
+    app.set_output_buffer_frames(Some(512));
+    poll_until(&mut app, |a| a.active_output_devices.len() == 2);
+    assert_eq!(app.active_output_devices, vec!["Speakers", "Virtual Cable"]);
+    assert_eq!(app.config.audio.output_buffer_frames, Some(512));
+
+    // Toggle extra off.
+    app.toggle_extra_output_device("Virtual Cable");
+    poll_until(&mut app, |a| a.active_output_devices.len() == 1);
+    assert_eq!(app.active_output_devices, vec!["Speakers"]);
+
+    // Configure passthrough via controller methods.
+    app.set_passthrough_input_device(Some("USB Mic".to_string()));
+    app.toggle_passthrough_output_device("Virtual Cable");
+    app.set_passthrough_buffer_frames(Some(256));
+    app.set_passthrough_enabled(true);
+    poll_until(&mut app, |a| a.passthrough_active);
+    assert_eq!(app.passthrough_active_input.as_deref(), Some("USB Mic"));
+    assert_eq!(app.passthrough_active_outputs, vec!["Virtual Cable"]);
+
+    app.set_passthrough_muted(true);
+    app.set_passthrough_volume(0.65, true);
+    poll_until(&mut app, |_| controls.lock().unwrap().passthrough_muted);
+    assert!((controls.lock().unwrap().passthrough_volume - 0.65).abs() < 1e-6);
+
+    // Verify persisted JSON contains Phase 5 routing fields.
+    let saved = load_from_path(&cfg_path).expect("load saved config");
+    assert_eq!(saved.audio.output_buffer_frames, Some(512));
+    assert!(saved.audio.passthrough.enabled);
+    assert!(saved.audio.passthrough.muted);
+    assert_eq!(saved.audio.passthrough.buffer_frames, Some(256));
+    assert_eq!(
+        saved.audio.passthrough.output_devices,
+        vec!["Virtual Cable".to_string()]
+    );
+
+    // Render headless frame with routing_window_open = true to ensure no egui panics.
+    let ctx = egui::Context::default();
+    app.routing_window_open = true;
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    assert!(app.routing_window_open);
 }

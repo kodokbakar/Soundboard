@@ -12,6 +12,10 @@ pub const DEFAULT_PAGE_ROWS: u16 = 3;
 pub const DEFAULT_PAGE_COLS: u16 = 4;
 pub const MIN_PAGE_GRID_DIM: u16 = 1;
 pub const MAX_PAGE_GRID_DIM: u16 = 12;
+pub const MIN_BUFFER_FRAMES: u32 = 64;
+pub const MAX_BUFFER_FRAMES: u32 = 8192;
+pub const OUTPUT_BUFFER_PRESETS: &[u32] = &[256, 512, 1024, 2048];
+pub const INPUT_BUFFER_PRESETS: &[u32] = &[128, 256, 512, 1024, 2048];
 
 fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
@@ -64,18 +68,56 @@ impl Default for AppConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputPassthroughConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub input_device: Option<String>,
+    #[serde(default)]
+    pub output_devices: Vec<String>,
+    #[serde(default)]
+    pub buffer_frames: Option<u32>,
+    #[serde(default = "default_volume")]
+    pub volume: f32,
+}
+
+impl Default for InputPassthroughConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            muted: false,
+            input_device: None,
+            output_devices: Vec::new(),
+            buffer_frames: None,
+            volume: DEFAULT_VOLUME,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioRoutingConfig {
     #[serde(default)]
     pub output_device: Option<String>,
+    #[serde(default)]
+    pub extra_output_devices: Vec<String>,
+    #[serde(default)]
+    pub output_buffer_frames: Option<u32>,
     #[serde(default = "default_volume")]
     pub master_volume: f32,
+    #[serde(default)]
+    pub passthrough: InputPassthroughConfig,
 }
 
 impl Default for AudioRoutingConfig {
     fn default() -> Self {
         Self {
             output_device: None,
+            extra_output_devices: Vec::new(),
+            output_buffer_frames: None,
             master_volume: DEFAULT_VOLUME,
+            passthrough: InputPassthroughConfig::default(),
         }
     }
 }
@@ -243,6 +285,10 @@ pub enum ValidationError {
     SelfTriggerSlot {
         slot_id: String,
     },
+    InvalidBufferSize {
+        target: String,
+        frames: u32,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -290,6 +336,12 @@ impl fmt::Display for ValidationError {
             Self::SelfTriggerSlot { slot_id } => {
                 write!(f, "slot '{slot_id}' cannot trigger itself")
             }
+            Self::InvalidBufferSize { target, frames } => {
+                write!(
+                    f,
+                    "invalid buffer size {frames} for {target} (must be within {MIN_BUFFER_FRAMES}..={MAX_BUFFER_FRAMES})"
+                )
+            }
         }
     }
 }
@@ -322,6 +374,32 @@ fn is_valid_volume(value: f32) -> bool {
     value.is_finite() && (MIN_VOLUME..=MAX_VOLUME).contains(&value)
 }
 
+fn normalize_device_list(devices: &mut Vec<String>, exclude: Option<&str>) {
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(devices.len());
+    for dev in devices.drain(..) {
+        let trimmed = dev.trim();
+        if trimmed.is_empty() || exclude.is_some_and(|ex| ex == trimmed) {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+    *devices = normalized;
+}
+
+fn normalize_buffer_frames(frames: &mut Option<u32>) {
+    *frames = frames
+        .take()
+        .filter(|&f| f != 0)
+        .map(|f| f.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES));
+}
+
+fn is_valid_buffer_frames(frames: u32) -> bool {
+    (MIN_BUFFER_FRAMES..=MAX_BUFFER_FRAMES).contains(&frames)
+}
+
 impl AppConfig {
     pub fn total_slots(&self) -> usize {
         self.pages.iter().map(|page| page.slots.len()).sum()
@@ -329,7 +407,14 @@ impl AppConfig {
 
     pub fn normalize(&mut self) {
         normalize_optional_string(&mut self.audio.output_device);
+        let primary = self.audio.output_device.clone();
+        normalize_device_list(&mut self.audio.extra_output_devices, primary.as_deref());
+        normalize_buffer_frames(&mut self.audio.output_buffer_frames);
         self.audio.master_volume = clamp_volume(self.audio.master_volume);
+        normalize_optional_string(&mut self.audio.passthrough.input_device);
+        normalize_device_list(&mut self.audio.passthrough.output_devices, None);
+        normalize_buffer_frames(&mut self.audio.passthrough.buffer_frames);
+        self.audio.passthrough.volume = clamp_volume(self.audio.passthrough.volume);
         normalize_optional_hotkey(&mut self.silence_hotkey);
         normalize_optional_hotkey(&mut self.silence_local_hotkey);
 
@@ -367,9 +452,57 @@ impl AppConfig {
             });
         }
 
+        for (idx, device) in self.audio.extra_output_devices.iter().enumerate() {
+            if device.trim().is_empty() {
+                return Err(ValidationError::BlankOptionalField {
+                    target: format!("audio.extra_output_devices[{idx}]"),
+                });
+            }
+        }
+
+        if let Some(frames) = self.audio.output_buffer_frames
+            && !is_valid_buffer_frames(frames)
+        {
+            return Err(ValidationError::InvalidBufferSize {
+                target: "audio.output_buffer_frames".to_string(),
+                frames,
+            });
+        }
+
         if !is_valid_volume(self.audio.master_volume) {
             return Err(ValidationError::InvalidVolume {
                 target: "audio.master_volume".to_string(),
+            });
+        }
+
+        if let Some(device) = &self.audio.passthrough.input_device
+            && device.trim().is_empty()
+        {
+            return Err(ValidationError::BlankOptionalField {
+                target: "audio.passthrough.input_device".to_string(),
+            });
+        }
+
+        for (idx, device) in self.audio.passthrough.output_devices.iter().enumerate() {
+            if device.trim().is_empty() {
+                return Err(ValidationError::BlankOptionalField {
+                    target: format!("audio.passthrough.output_devices[{idx}]"),
+                });
+            }
+        }
+
+        if let Some(frames) = self.audio.passthrough.buffer_frames
+            && !is_valid_buffer_frames(frames)
+        {
+            return Err(ValidationError::InvalidBufferSize {
+                target: "audio.passthrough.buffer_frames".to_string(),
+                frames,
+            });
+        }
+
+        if !is_valid_volume(self.audio.passthrough.volume) {
+            return Err(ValidationError::InvalidVolume {
+                target: "audio.passthrough.volume".to_string(),
             });
         }
 
@@ -532,6 +665,7 @@ mod tests {
             audio: AudioRoutingConfig {
                 output_device: Some("  Speakers  ".to_string()),
                 master_volume: f32::NAN,
+                ..Default::default()
             },
             pages: vec![page],
             silence_hotkey: Some(HotkeyBinding::new("  Escape  ")),
@@ -723,6 +857,7 @@ mod tests {
             audio: AudioRoutingConfig {
                 output_device: Some("   ".to_string()),
                 master_volume: 1.0,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -894,5 +1029,131 @@ mod tests {
         // Pass 2 places s0 at cell 0, s2 (colliding with s1) at cell 1, skips s3 (out-of-bounds 5 >= 4), places s4 at cell 3.
         assert_eq!(grid, vec![Some(0), Some(2), Some(1), Some(4)]);
         assert_eq!(page.slots.len(), 5);
+    }
+
+    #[test]
+    fn phase5_legacy_json_and_round_trip() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "audio": { "output_device": "Speakers", "master_volume": 0.7 }
+        }"#;
+        let decoded: AppConfig = serde_json::from_str(legacy).expect("legacy json");
+        assert!(decoded.audio.extra_output_devices.is_empty());
+        assert_eq!(decoded.audio.output_buffer_frames, None);
+        assert_eq!(decoded.audio.passthrough, InputPassthroughConfig::default());
+        assert_eq!(decoded.validate(), Ok(()));
+
+        let mut cfg = AppConfig::default();
+        cfg.audio.output_device = Some("Speakers".to_string());
+        cfg.audio.extra_output_devices =
+            vec!["Virtual Cable".to_string(), "Headphones".to_string()];
+        cfg.audio.output_buffer_frames = Some(512);
+        cfg.audio.passthrough = InputPassthroughConfig {
+            enabled: true,
+            muted: true,
+            input_device: Some("Mic".to_string()),
+            output_devices: vec!["Virtual Cable".to_string()],
+            buffer_frames: Some(256),
+            volume: 0.85,
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let round_tripped: AppConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(round_tripped, cfg);
+        assert_eq!(round_tripped.validate(), Ok(()));
+    }
+
+    #[test]
+    fn phase5_normalize_dedup_clamp_and_validate() {
+        let mut cfg = AppConfig::default();
+        cfg.audio.output_device = Some("  Speakers ".to_string());
+        cfg.audio.extra_output_devices = vec![
+            "  ".to_string(),
+            "Speakers".to_string(),
+            " Headphones ".to_string(),
+            "Headphones".to_string(),
+            "Virtual Cable".to_string(),
+        ];
+        cfg.audio.output_buffer_frames = Some(16);
+        cfg.audio.passthrough = InputPassthroughConfig {
+            enabled: true,
+            muted: false,
+            input_device: Some("  ".to_string()),
+            output_devices: vec![" Cable ".to_string(), "".to_string(), "Cable".to_string()],
+            buffer_frames: Some(0),
+            volume: 2.0,
+        };
+
+        cfg.normalize();
+        assert_eq!(cfg.audio.output_device.as_deref(), Some("Speakers"));
+        assert_eq!(
+            cfg.audio.extra_output_devices,
+            vec!["Headphones".to_string(), "Virtual Cable".to_string()]
+        );
+        assert_eq!(cfg.audio.output_buffer_frames, Some(MIN_BUFFER_FRAMES));
+        assert_eq!(cfg.audio.passthrough.input_device, None);
+        assert_eq!(
+            cfg.audio.passthrough.output_devices,
+            vec!["Cable".to_string()]
+        );
+        assert_eq!(cfg.audio.passthrough.buffer_frames, None);
+        assert_eq!(cfg.audio.passthrough.volume, MAX_VOLUME);
+        assert_eq!(cfg.validate(), Ok(()));
+
+        // Validation errors
+        let mut bad = AppConfig::default();
+        bad.audio.extra_output_devices = vec!["  ".to_string()];
+        assert_eq!(
+            bad.validate(),
+            Err(ValidationError::BlankOptionalField {
+                target: "audio.extra_output_devices[0]".to_string(),
+            })
+        );
+
+        bad.audio.extra_output_devices.clear();
+        bad.audio.output_buffer_frames = Some(MAX_BUFFER_FRAMES + 1);
+        assert_eq!(
+            bad.validate(),
+            Err(ValidationError::InvalidBufferSize {
+                target: "audio.output_buffer_frames".to_string(),
+                frames: MAX_BUFFER_FRAMES + 1,
+            })
+        );
+
+        bad.audio.output_buffer_frames = None;
+        bad.audio.passthrough.input_device = Some("   ".to_string());
+        assert_eq!(
+            bad.validate(),
+            Err(ValidationError::BlankOptionalField {
+                target: "audio.passthrough.input_device".to_string(),
+            })
+        );
+
+        bad.audio.passthrough.input_device = None;
+        bad.audio.passthrough.output_devices = vec!["Ok".to_string(), "".to_string()];
+        assert_eq!(
+            bad.validate(),
+            Err(ValidationError::BlankOptionalField {
+                target: "audio.passthrough.output_devices[1]".to_string(),
+            })
+        );
+
+        bad.audio.passthrough.output_devices.clear();
+        bad.audio.passthrough.buffer_frames = Some(12);
+        assert_eq!(
+            bad.validate(),
+            Err(ValidationError::InvalidBufferSize {
+                target: "audio.passthrough.buffer_frames".to_string(),
+                frames: 12,
+            })
+        );
+
+        bad.audio.passthrough.buffer_frames = None;
+        bad.audio.passthrough.volume = f32::NAN;
+        assert_eq!(
+            bad.validate(),
+            Err(ValidationError::InvalidVolume {
+                target: "audio.passthrough.volume".to_string(),
+            })
+        );
     }
 }

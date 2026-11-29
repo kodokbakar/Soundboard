@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use soundboard_kb::config::{
-    ConfigError, load_from_path, load_or_default, resolve_config_path_with,
+    ConfigError, load_from_path, load_or_default, resolve_config_path_with, save_to_path,
 };
 use soundboard_kb::model::{
     AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_PAGE_COLS, DEFAULT_PAGE_ROWS, DEFAULT_VOLUME,
-    HotkeyBinding, MAX_VOLUME, MIN_VOLUME, Page, SoundSlot, ValidationError,
+    HotkeyBinding, InputPassthroughConfig, MAX_BUFFER_FRAMES, MAX_VOLUME, MIN_BUFFER_FRAMES,
+    MIN_VOLUME, Page, SoundSlot, ValidationError,
 };
 
 struct TempDirGuard {
@@ -319,4 +320,66 @@ fn local_hotkeys_backward_compat_normalize_and_validate() {
             target: "pages[0].slots[0].local_hotkey".to_string(),
         })
     );
+}
+
+#[test]
+fn phase5_audio_routing_and_passthrough_persistence_roundtrip() {
+    let dir = TempDirGuard::new("phase5-routing");
+    let path = dir.path.join("config.json");
+
+    // Legacy Phase 1-4 JSON loads with Phase 5 defaults.
+    let legacy = r#"{
+        "schema_version": 1,
+        "audio": { "output_device": "Speakers", "master_volume": 0.75 },
+        "pages": []
+    }"#;
+    fs::write(&path, legacy).unwrap();
+    let loaded = load_from_path(&path).expect("load legacy config");
+    assert!(loaded.audio.extra_output_devices.is_empty());
+    assert_eq!(loaded.audio.output_buffer_frames, None);
+    assert_eq!(loaded.audio.passthrough, InputPassthroughConfig::default());
+
+    // Save Phase 5 config with out-of-range/duplicate fields -> normalize & roundtrip.
+    let mut cfg = AppConfig::default();
+    cfg.audio.output_device = Some("  Speakers  ".to_string());
+    cfg.audio.extra_output_devices = vec![
+        "Speakers".to_string(),
+        "  Virtual Cable ".to_string(),
+        "Virtual Cable".to_string(),
+        "".to_string(),
+    ];
+    cfg.audio.output_buffer_frames = Some(MAX_BUFFER_FRAMES + 100);
+    cfg.audio.passthrough = InputPassthroughConfig {
+        enabled: true,
+        muted: true,
+        input_device: Some("  USB Mic ".to_string()),
+        output_devices: vec![" Virtual Cable ".to_string(), "Virtual Cable".to_string()],
+        buffer_frames: Some(MIN_BUFFER_FRAMES - 10),
+        volume: 1.5,
+    };
+
+    cfg.normalize();
+    save_to_path(&path, &cfg).expect("save normalized phase 5 config");
+    let reloaded = load_from_path(&path).expect("reload phase 5 config");
+    assert_eq!(reloaded.audio.output_device.as_deref(), Some("Speakers"));
+    assert_eq!(
+        reloaded.audio.extra_output_devices,
+        vec!["Virtual Cable".to_string()]
+    );
+    assert_eq!(reloaded.audio.output_buffer_frames, Some(MAX_BUFFER_FRAMES));
+    assert!(reloaded.audio.passthrough.enabled);
+    assert!(reloaded.audio.passthrough.muted);
+    assert_eq!(
+        reloaded.audio.passthrough.input_device.as_deref(),
+        Some("USB Mic")
+    );
+    assert_eq!(
+        reloaded.audio.passthrough.output_devices,
+        vec!["Virtual Cable".to_string()]
+    );
+    assert_eq!(
+        reloaded.audio.passthrough.buffer_frames,
+        Some(MIN_BUFFER_FRAMES)
+    );
+    assert_eq!(reloaded.audio.passthrough.volume, MAX_VOLUME);
 }
