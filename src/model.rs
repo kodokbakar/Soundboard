@@ -10,6 +10,8 @@ pub const MAX_VOLUME: f32 = 1.0;
 pub const DEFAULT_VOLUME: f32 = 1.0;
 pub const DEFAULT_PAGE_ROWS: u16 = 3;
 pub const DEFAULT_PAGE_COLS: u16 = 4;
+pub const MIN_PAGE_GRID_DIM: u16 = 1;
+pub const MAX_PAGE_GRID_DIM: u16 = 12;
 
 fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
@@ -109,6 +111,12 @@ pub struct SoundSlot {
     pub hotkey: Option<HotkeyBinding>,
     #[serde(default = "default_volume")]
     pub volume: f32,
+    #[serde(default)]
+    pub looped: bool,
+    #[serde(default)]
+    pub color: Option<[u8; 4]>,
+    #[serde(default)]
+    pub position: Option<u16>,
 }
 
 impl SoundSlot {
@@ -119,8 +127,53 @@ impl SoundSlot {
             audio_path: None,
             hotkey: None,
             volume: DEFAULT_VOLUME,
+            looped: false,
+            color: None,
+            position: None,
         }
     }
+}
+
+pub fn resolve_page_grid(page: &Page) -> Vec<Option<usize>> {
+    let total_cells = usize::from(page.rows) * usize::from(page.cols);
+    let mut grid = vec![None; total_cells];
+    let mut placed = vec![false; page.slots.len()];
+
+    // Pass 1: place slots with explicit in-bounds positions into empty cells.
+    for (slot_idx, slot) in page.slots.iter().enumerate() {
+        if let Some(pos) = slot.position {
+            let cell = usize::from(pos);
+            if cell < total_cells && grid[cell].is_none() {
+                grid[cell] = Some(slot_idx);
+                placed[slot_idx] = true;
+            }
+        }
+    }
+
+    // Pass 2: place unpositioned slots and in-bounds collisions into the first free cells;
+    // out-of-bounds positioned slots remain off-grid (preserved in page.slots).
+    let mut next_free = 0usize;
+    for (slot_idx, slot) in page.slots.iter().enumerate() {
+        if placed[slot_idx] {
+            continue;
+        }
+        if slot
+            .position
+            .is_some_and(|pos| usize::from(pos) >= total_cells)
+        {
+            continue;
+        }
+        while next_free < total_cells && grid[next_free].is_some() {
+            next_free += 1;
+        }
+        if next_free >= total_cells {
+            break;
+        }
+        grid[next_free] = Some(slot_idx);
+        next_free += 1;
+    }
+
+    grid
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -665,5 +718,82 @@ mod tests {
                 target: "pages[0].slots[0].hotkey".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn phase1_legacy_json_deserializes_with_default_slot_fields() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "audio": { "output_device": null, "master_volume": 0.8 },
+            "pages": [{
+                "id": "p1",
+                "name": "Main",
+                "rows": 2,
+                "cols": 2,
+                "slots": [{
+                    "id": "s1",
+                    "label": "Airhorn",
+                    "audio_path": "horn.wav",
+                    "hotkey": null,
+                    "volume": 0.9
+                }]
+            }]
+        }"#;
+
+        let cfg: AppConfig = serde_json::from_str(legacy_json).expect("deserialize legacy json");
+        let slot = &cfg.pages[0].slots[0];
+        assert!(!slot.looped);
+        assert_eq!(slot.color, None);
+        assert_eq!(slot.position, None);
+        assert_eq!(cfg.validate(), Ok(()));
+    }
+
+    #[test]
+    fn sound_slot_new_fields_round_trip_json() {
+        let mut slot = SoundSlot::new("s1", "Loop Pad");
+        slot.looped = true;
+        slot.color = Some([255, 128, 64, 200]);
+        slot.position = Some(5);
+
+        let mut page = Page::new("p1", "Main");
+        page.slots.push(slot.clone());
+
+        let cfg = AppConfig {
+            pages: vec![page],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let decoded: AppConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.pages[0].slots[0], slot);
+    }
+
+    #[test]
+    fn resolve_page_grid_handles_mixed_positions_collisions_and_shrunk_grid() {
+        let mut page = Page::new("p1", "Main");
+        page.rows = 2;
+        page.cols = 2; // 4 cells: 0, 1, 2, 3
+
+        let mut s0 = SoundSlot::new("s0", "Auto 0");
+        s0.position = None;
+
+        let mut s1 = SoundSlot::new("s1", "Pinned 2");
+        s1.position = Some(2);
+
+        let mut s2 = SoundSlot::new("s2", "Colliding 2");
+        s2.position = Some(2);
+
+        let mut s3 = SoundSlot::new("s3", "Off-grid 5");
+        s3.position = Some(5);
+
+        let mut s4 = SoundSlot::new("s4", "Auto 4");
+        s4.position = None;
+
+        page.slots = vec![s0, s1, s2, s3, s4];
+        let grid = resolve_page_grid(&page);
+
+        // Pass 1 places s1 at cell 2.
+        // Pass 2 places s0 at cell 0, s2 (colliding with s1) at cell 1, skips s3 (out-of-bounds 5 >= 4), places s4 at cell 3.
+        assert_eq!(grid, vec![Some(0), Some(2), Some(1), Some(4)]);
+        assert_eq!(page.slots.len(), 5);
     }
 }

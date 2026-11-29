@@ -1,0 +1,418 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use soundboard_kb::audio::{AudioBackend, AudioEngine, AudioPlayer, OutputOpenResult};
+use soundboard_kb::config::load_from_path;
+use soundboard_kb::model::{AppConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
+use soundboard_kb::ui::SoundboardApp;
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "soundboard-kb-ui-it-{prefix}-{}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct MockPlayerState {
+    volume: f32,
+    paused: bool,
+    stopped: bool,
+    empty: bool,
+    looped: bool,
+}
+
+#[derive(Debug, Clone)]
+struct MockPlayer {
+    state: Arc<Mutex<MockPlayerState>>,
+}
+
+impl MockPlayer {
+    fn new(volume: f32, looped: bool) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(MockPlayerState {
+                volume,
+                paused: false,
+                stopped: false,
+                empty: false,
+                looped,
+            })),
+        }
+    }
+
+    fn snapshot(&self) -> MockPlayerState {
+        self.state.lock().unwrap().clone()
+    }
+}
+
+impl AudioPlayer for MockPlayer {
+    fn set_volume(&self, volume: f32) {
+        self.state.lock().unwrap().volume = volume;
+    }
+
+    fn pause(&self) {
+        self.state.lock().unwrap().paused = true;
+    }
+
+    fn play(&self) {
+        self.state.lock().unwrap().paused = false;
+    }
+
+    fn stop(&self) {
+        let mut guard = self.state.lock().unwrap();
+        guard.stopped = true;
+        guard.empty = true;
+    }
+
+    fn is_paused(&self) -> bool {
+        self.state.lock().unwrap().paused
+    }
+
+    fn empty(&self) -> bool {
+        self.state.lock().unwrap().empty
+    }
+}
+
+#[derive(Debug, Default)]
+struct MockBackendState {
+    devices: Vec<String>,
+    fail_paths: Vec<PathBuf>,
+    players: Vec<(PathBuf, MockPlayer)>,
+}
+
+#[derive(Clone)]
+struct MockBackend {
+    state: Arc<Mutex<MockBackendState>>,
+    has_output: bool,
+}
+
+impl MockBackend {
+    fn new(devices: Vec<&str>) -> (Self, Arc<Mutex<MockBackendState>>) {
+        let state = Arc::new(Mutex::new(MockBackendState {
+            devices: devices.into_iter().map(str::to_string).collect(),
+            ..Default::default()
+        }));
+        (
+            Self {
+                state: Arc::clone(&state),
+                has_output: false,
+            },
+            state,
+        )
+    }
+}
+
+impl AudioBackend for MockBackend {
+    type Player = MockPlayer;
+
+    fn list_output_devices(&self) -> Result<Vec<String>, String> {
+        Ok(self.state.lock().unwrap().devices.clone())
+    }
+
+    fn open_output(&mut self, requested: Option<&str>) -> OutputOpenResult {
+        let guard = self.state.lock().unwrap();
+        if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+            if guard.devices.iter().any(|d| d == req) {
+                self.has_output = true;
+                return OutputOpenResult {
+                    active_device: Some(req.to_string()),
+                    fallback_reason: None,
+                    error: None,
+                };
+            }
+            if let Some(first) = guard.devices.first().cloned() {
+                self.has_output = true;
+                return OutputOpenResult {
+                    active_device: Some(first),
+                    fallback_reason: Some(format!("missing device '{req}'")),
+                    error: None,
+                };
+            }
+        } else if let Some(first) = guard.devices.first().cloned() {
+            self.has_output = true;
+            return OutputOpenResult {
+                active_device: Some(first),
+                fallback_reason: None,
+                error: None,
+            };
+        }
+
+        self.has_output = false;
+        OutputOpenResult {
+            active_device: None,
+            fallback_reason: None,
+            error: Some("no output devices".to_string()),
+        }
+    }
+
+    fn start_playback(
+        &self,
+        path: &Path,
+        volume: f32,
+        looped: bool,
+    ) -> Result<Self::Player, String> {
+        if !self.has_output {
+            return Err("no active output".to_string());
+        }
+        let mut guard = self.state.lock().unwrap();
+        if guard.fail_paths.iter().any(|p| p == path) {
+            return Err(format!("decode failed for '{}'", path.display()));
+        }
+        let player = MockPlayer::new(volume, looped);
+        guard.players.push((path.to_path_buf(), player.clone()));
+        Ok(player)
+    }
+}
+
+fn poll_until(app: &mut SoundboardApp, mut cond: impl FnMut(&SoundboardApp) -> bool) {
+    for _ in 0..100 {
+        app.poll_audio_events();
+        if cond(app) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for SoundboardApp state condition");
+}
+
+#[test]
+fn event_polling_tracks_devices_playback_pause_resume_stop_and_errors() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers", "Headphones"]);
+    controls
+        .lock()
+        .unwrap()
+        .fail_paths
+        .push(PathBuf::from("broken.wav"));
+
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+
+    poll_until(&mut app, |a| a.devices_loaded);
+    assert_eq!(app.available_devices, vec!["Speakers", "Headphones"]);
+    assert_eq!(app.active_output_device.as_deref(), Some("Speakers"));
+
+    let page_idx = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(page_idx, 0, PathBuf::from("ok.wav"));
+    app.assign_audio_file_to_cell(page_idx, 1, PathBuf::from("broken.wav"));
+
+    let ok_id = app.config.pages[0].slots[0].id.clone();
+    let bad_id = app.config.pages[0].slots[1].id.clone();
+
+    // Play ok slot -> Playing
+    app.play_slot(&ok_id);
+    poll_until(&mut app, |a| a.playing_slots.contains(&ok_id));
+    assert!(!app.paused_slots.contains(&ok_id));
+    assert_eq!(app.audio_error, None);
+
+    // Pause -> Resume -> Stop
+    app.toggle_pause_resume(&ok_id);
+    poll_until(&mut app, |a| a.paused_slots.contains(&ok_id));
+    app.toggle_pause_resume(&ok_id);
+    poll_until(&mut app, |a| !a.paused_slots.contains(&ok_id));
+    app.stop_slot(&ok_id);
+    poll_until(&mut app, |a| !a.playing_slots.contains(&ok_id));
+
+    // Play broken file -> PlaybackError
+    app.play_slot(&bad_id);
+    poll_until(&mut app, |a| a.audio_error.is_some());
+    assert!(!app.playing_slots.contains(&bad_id));
+}
+
+#[test]
+fn page_crud_resize_and_remove_stops_playing_slots_and_persists() {
+    let dir = TempDirGuard::new("pages");
+    let config_path = dir.path.join("config.json");
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(config_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Sound Effects"));
+    let p1 = app.add_page(None);
+    assert_eq!(app.active_page_index, p1);
+    assert_eq!(app.config.pages[p1].name, "Page 2");
+
+    // Validation rejects blank name; clamps dimensions to 1..=12.
+    assert!(app.update_page(p0, "   ", 3, 4).is_err());
+    app.update_page(p0, "SFX", 99, 0).unwrap();
+    assert_eq!(app.config.pages[p0].rows, MAX_PAGE_GRID_DIM);
+    assert_eq!(app.config.pages[p0].cols, MIN_PAGE_GRID_DIM);
+
+    // Assign and play a slot on p0, then delete p0 -> playback stops and config persists.
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("boom.wav"));
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+    app.play_slot(&slot_id);
+    poll_until(&mut app, |a| a.playing_slots.contains(&slot_id));
+
+    app.open_page_settings(p0);
+    app.remove_page(p0);
+    assert!(app.page_settings.is_none());
+    assert!(!app.playing_slots.contains(&slot_id));
+    assert_eq!(app.config.pages.len(), 1);
+    assert_eq!(app.active_page_index, 0);
+
+    let player = controls.lock().unwrap().players[0].1.clone();
+    poll_until(&mut app, |_| player.snapshot().stopped);
+
+    let loaded = load_from_path(&config_path).expect("reload persisted config");
+    assert_eq!(loaded, app.config);
+}
+
+#[test]
+fn slot_assign_edit_clear_loop_toggle_and_config_round_trip() {
+    let dir = TempDirGuard::new("slots");
+    let config_path = dir.path.join("config.json");
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(config_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Main"));
+
+    // Open editor on empty cell 2, fail blank label, then save with custom properties.
+    app.open_slot_editor(p0, 2);
+    app.slot_editor.as_mut().unwrap().label = "   ".to_string();
+    assert!(app.save_slot_editor().is_err());
+    assert!(app.slot_editor.is_some());
+
+    {
+        let ed = app.slot_editor.as_mut().unwrap();
+        ed.label = "Custom Horn".to_string();
+        ed.audio_path_text = "horn.wav".to_string();
+        ed.volume = 0.6;
+        ed.looped = true;
+        ed.color = Some([200, 50, 50, 255]);
+    }
+    app.save_slot_editor().expect("save slot");
+    assert!(app.slot_editor.is_none());
+
+    // Re-assigning audio file to cell 2 preserves custom label.
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("new_horn.wav"));
+    assert_eq!(app.config.pages[p0].slots[0].label, "Custom Horn");
+    assert_eq!(
+        app.config.pages[p0].slots[0].audio_path,
+        Some(PathBuf::from("new_horn.wav"))
+    );
+
+    // Toggle loop
+    app.toggle_slot_loop(p0, 2);
+    assert!(!app.config.pages[p0].slots[0].looped);
+
+    // Play and update volume live via slot editor
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+    app.play_slot(&slot_id);
+    poll_until(&mut app, |a| a.playing_slots.contains(&slot_id));
+
+    app.open_slot_editor(p0, 2);
+    app.slot_editor.as_mut().unwrap().volume = 0.25;
+    app.save_slot_editor().expect("update volume");
+
+    let player = controls.lock().unwrap().players[0].1.clone();
+    assert!(!player.snapshot().looped);
+    for _ in 0..50 {
+        if (player.snapshot().volume - 0.25).abs() < f32::EPSILON {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!((player.snapshot().volume - 0.25).abs() < f32::EPSILON);
+
+    let loaded = load_from_path(&config_path).expect("config persisted");
+    assert_eq!(loaded, app.config);
+
+    // Clear slot stops playback and removes from config
+    app.clear_slot_at(p0, 2);
+    poll_until(&mut app, |a| !a.playing_slots.contains(&slot_id));
+    assert!(app.config.pages[p0].slots.is_empty());
+
+    let reloaded = load_from_path(&config_path).expect("config persisted after clear");
+    assert!(reloaded.pages[p0].slots.is_empty());
+}
+
+#[test]
+fn silence_all_device_selection_master_volume_and_missing_audio_path() {
+    let dir = TempDirGuard::new("controls");
+    let config_path = dir.path.join("config.json");
+    let (backend, controls) = MockBackend::new(vec!["Speakers", "Headphones"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(config_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("a.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("b.wav"));
+
+    // Create slot with no audio_path -> play_slot sets audio_error without sending Play.
+    app.open_slot_editor(p0, 2);
+    app.slot_editor.as_mut().unwrap().label = "Unassigned".to_string();
+    app.save_slot_editor().unwrap();
+    let unassigned_id = app.config.pages[p0].slots[2].id.clone();
+    app.play_slot(&unassigned_id);
+    assert!(
+        app.audio_error
+            .as_deref()
+            .is_some_and(|e| e.contains("no audio file"))
+    );
+
+    let s0 = app.config.pages[p0].slots[0].id.clone();
+    let s1 = app.config.pages[p0].slots[1].id.clone();
+    app.play_slot(&s0);
+    app.play_slot(&s1);
+    poll_until(&mut app, |a| a.playing_slots.len() == 2);
+
+    // Silence all
+    app.silence_all();
+    poll_until(&mut app, |a| a.playing_slots.is_empty());
+
+    // Select output device and master volume with persistence
+    app.select_output_device(Some("Headphones".to_string()));
+    poll_until(&mut app, |a| {
+        a.active_output_device.as_deref() == Some("Headphones")
+    });
+
+    app.set_master_volume(0.45, true);
+    assert!((app.config.audio.master_volume - 0.45).abs() < f32::EPSILON);
+
+    let loaded = load_from_path(&config_path).expect("load persisted config");
+    assert_eq!(loaded.audio.output_device.as_deref(), Some("Headphones"));
+    assert!((loaded.audio.master_volume - 0.45).abs() < f32::EPSILON);
+    assert_eq!(controls.lock().unwrap().players.len(), 2);
+}
