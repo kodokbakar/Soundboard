@@ -1,4 +1,4 @@
-use std::fs;
+﻿use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -880,4 +880,139 @@ fn headless_hotkey_capture_records_special_keys_and_escape_cancels() {
         app.slot_editor.as_ref().unwrap().local_hotkey_text,
         "NumpadMultiply"
     );
+}
+
+#[test]
+fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards() {
+    let ctx = egui::Context::default();
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("airhorn.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("bell.wav"));
+
+    // Bind global hotkey 'A' to slot 0, and local hotkey 'B' to slot 1.
+    app.open_slot_editor(p0, 0);
+    app.slot_editor.as_mut().unwrap().hotkey_text = "A".to_string();
+    app.save_slot_editor().unwrap();
+
+    app.open_slot_editor(p0, 1);
+    app.slot_editor.as_mut().unwrap().local_hotkey_text = "B".to_string();
+    app.save_slot_editor().unwrap();
+
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    let search_id = egui::Id::unique("quick_search_input");
+
+    // Frame 1: IME commit immediately populates search_query and focuses quick_search_input.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("be".to_string()))],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.search_query, "be");
+    assert!(ctx.memory(|m| m.has_focus(search_id)));
+
+    // Frame 2: IME commit 'l' appends via TextEdit without duplication.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("l".to_string()))],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.search_query, "bel");
+
+    // Escape clears search and surrenders focus.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert!(app.search_query.is_empty());
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    // Typing 'a' (bound ONLY as a global hotkey) STILL triggers Quick Search locally.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_press(egui::Key::A, egui::Modifiers::NONE),
+            egui::Event::Text("a".to_string()),
+        ],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.search_query, "a");
+    assert!(ctx.memory(|m| m.has_focus(search_id)));
+    assert!(controls.lock().unwrap().players.is_empty());
+
+    // Clear search & surrender focus.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert!(app.search_query.is_empty());
+
+    // Pressing 'b' (bound as a local hotkey) fires the local hotkey instead of Quick Search.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_press(egui::Key::B, egui::Modifiers::NONE),
+            egui::Event::Text("b".to_string()),
+        ],
+        egui::Modifiers::NONE,
+    );
+    assert!(app.search_query.is_empty());
+    poll_until(&mut app, |a| !a.playing_slots.is_empty());
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // When Silence TextEdit is focused and search_query is non-empty,
+    // Enter and Escape must NOT hijack Quick Search.
+    app.set_search_query("a");
+    let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
+    ctx.memory_mut(|m| m.request_focus(global_silence_id));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    assert!(ctx.memory(|m| m.has_focus(global_silence_id)));
+
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.search_query, "a");
+}
+
+#[test]
+fn headless_hotkey_capture_ignores_standalone_modifiers_and_modified_escape() {
+    let ctx = egui::Context::default();
+    let mut app = SoundboardApp::default();
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::GlobalSilence);
+    // Standalone Shift/Ctrl/Alt modifiers without a key press keep capture active.
+    ctx.input_mut(|i| {
+        i.modifiers = egui::Modifiers::CTRL | egui::Modifiers::SHIFT | egui::Modifiers::ALT;
+    });
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    assert_eq!(
+        app.capturing_hotkey,
+        Some(HotkeyCaptureTarget::GlobalSilence)
+    );
+    assert!(app.silence_hotkey_text.is_empty());
+
+    // Modified Escape (Ctrl+Escape) is captured as a hotkey rather than cancelling capture.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::CTRL)],
+        egui::Modifiers::CTRL,
+    );
+    assert_eq!(app.capturing_hotkey, None);
+    assert_eq!(app.silence_hotkey_text, "Ctrl+Escape");
 }

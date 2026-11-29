@@ -370,3 +370,29 @@ fn parse_aliases_format_and_match_special_and_numpad_keys() {
         })
     );
 }
+
+#[test]
+fn shared_global_and_local_hotkey_warns_and_avoids_double_firing() {
+    let (backend, state) = FakeHotkeyBackend::new();
+    let hk_f1 = parse_hotkey("F1").unwrap();
+
+    let mut page = Page::new("p1", "Main");
+    let mut s1 = SoundSlot::new("s1", "Horn");
+    s1.hotkey = Some(HotkeyBinding::new("F1"));
+    s1.local_hotkey = Some(HotkeyBinding::new("F1"));
+    page.slots.push(s1);
+
+    let cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let mut reg = HotkeyRegistry::with_backend(Box::new(backend));
+    let warnings = reg.sync_with_config(&cfg);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("shares key with"));
+    assert!(state.borrow().registered.contains(&hk_f1));
+
+    // When OS backend registered F1 globally, match_local skips it to prevent double-firing.
+    assert_eq!(reg.match_local(egui::Key::F1, egui::Modifiers::NONE), None);
+}
