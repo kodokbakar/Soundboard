@@ -213,3 +213,53 @@ fn validate_rejects_zero_grid_dimensions_and_blank_hotkey_and_non_finite_volume(
         })
     );
 }
+
+#[test]
+fn phase4_legacy_compatibility_normalize_and_trigger_validation() {
+    let dir = TempDirGuard::new("phase4-triggers");
+    let path = dir.path.join("legacy.json");
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "pages": [{
+            "id": "p1",
+            "name": "Main",
+            "slots": [
+                { "id": "s1", "label": "Horn", "looped": true, "position": 0 },
+                { "id": "s2", "label": "Bell", "trigger_slot_id": "   " }
+            ]
+        }]
+    }"#;
+    fs::write(&path, legacy_json).unwrap();
+
+    let cfg = load_from_path(&path).expect("load and normalize legacy + blank trigger");
+    assert!(!cfg.pages[0].slots[0].stop_others_on_play);
+    assert_eq!(cfg.pages[0].slots[0].trigger_slot_id, None);
+    assert_eq!(cfg.pages[0].slots[1].trigger_slot_id, None);
+
+    // Direct validate() rejects blank trigger_slot_id and self-trigger, but allows dangling target.
+    let mut s1 = SoundSlot::new("s1", "Horn");
+    s1.trigger_slot_id = Some("   ".to_string());
+    let mut page = Page::new("p1", "Main");
+    page.slots.push(s1);
+    let mut bad_cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+    assert_eq!(
+        bad_cfg.validate(),
+        Err(ValidationError::BlankOptionalField {
+            target: "pages[0].slots[0].trigger_slot_id".to_string(),
+        })
+    );
+
+    bad_cfg.pages[0].slots[0].trigger_slot_id = Some(" s1 ".to_string());
+    assert_eq!(
+        bad_cfg.validate(),
+        Err(ValidationError::SelfTriggerSlot {
+            slot_id: "s1".to_string(),
+        })
+    );
+
+    bad_cfg.pages[0].slots[0].trigger_slot_id = Some("nonexistent-slot".to_string());
+    assert_eq!(bad_cfg.validate(), Ok(()));
+}
