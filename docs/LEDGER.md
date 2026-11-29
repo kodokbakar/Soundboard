@@ -21,6 +21,7 @@
 | `phase-5` | Phase 5 — Advanced Audio Routing (v0.5) | `integrator` | `main` (merged `feat/phase5-audio-routing`) | `DONE` | Merged `23bd0f6` → `177ba38`; `tester` PASS (75 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `fix-numpad-distinction` | Distinguish Numpad keys (e.g. Numpad1) from main-keyboard keys (e.g. 1) in capture and local/global hotkeys | `integrator` | `main` (merged `fix/numpad-key-distinction`) | `DONE` | Merged `2031887` → `775646e`; `tester` PASS (81 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-5.1` | Phase 5.1 — Modular Refactoring & Maintainability Split (`src/audio/` & `src/ui/`) | `integrator` | `main` (merged `refactor/phase5-1-modular-split`) | `DONE` | Merged `957aee0` → `974def8`; `tester` PASS (81 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
+| `sync-agents-md` | Align `AGENTS.md` §1 Project Profile with current Rust codebase state on `main` (explicit human authorization) | `developer` | `main` (direct commit) | `DONE` | Commit `fee94d4`; `fmt`/`check`/`clippy -D warnings`/`test` (81 passed)/`build` pass on `main` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
