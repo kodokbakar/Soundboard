@@ -149,7 +149,12 @@ impl SoundboardApp {
     }
 
     pub(super) fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.page_settings.is_some() || self.slot_editor.is_some() || ctx.any_popup_open() {
+        if self.page_settings.is_some()
+            || self.slot_editor.is_some()
+            || self.pending_confirmation.is_some()
+            || self.missing_files_modal_open
+            || ctx.any_popup_open()
+        {
             return;
         }
 

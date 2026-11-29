@@ -5,12 +5,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use soundboard_kb::config::{
-    ConfigError, load_from_path, load_or_default, resolve_config_path_with, save_to_path,
+    ConfigError, find_missing_audio_paths, load_from_path, load_or_default,
+    relocate_missing_paths_in_folder, resolve_config_path_with, save_to_path,
 };
 use soundboard_kb::model::{
     AppConfig, CONFIG_SCHEMA_VERSION, DEFAULT_PAGE_COLS, DEFAULT_PAGE_ROWS, DEFAULT_VOLUME,
-    HotkeyBinding, InputPassthroughConfig, MAX_BUFFER_FRAMES, MAX_VOLUME, MIN_BUFFER_FRAMES,
-    MIN_VOLUME, Page, SoundSlot, ValidationError,
+    DEFAULT_WINDOW_HEIGHT, HotkeyBinding, InputPassthroughConfig, MAX_BUFFER_FRAMES, MAX_VOLUME,
+    MIN_BUFFER_FRAMES, MIN_VOLUME, MIN_WINDOW_WIDTH, Page, SoundSlot, ValidationError,
+    WindowGeometry,
 };
 
 struct TempDirGuard {
@@ -382,4 +384,72 @@ fn phase5_audio_routing_and_passthrough_persistence_roundtrip() {
         Some(MIN_BUFFER_FRAMES)
     );
     assert_eq!(reloaded.audio.passthrough.volume, MAX_VOLUME);
+}
+
+#[test]
+fn phase6_window_geometry_persistence_and_missing_audio_relocation() {
+    let dir = TempDirGuard::new("phase6-portability");
+    let audio_root = dir.path.join("audio_pack");
+    let drums = audio_root.join("drums");
+    let synth = audio_root.join("synth");
+    fs::create_dir_all(&drums).unwrap();
+    fs::create_dir_all(&synth).unwrap();
+
+    let drums_hit = drums.join("hit.wav");
+    let synth_hit = synth.join("hit.wav");
+    let bass = synth.join("bass.wav");
+    fs::write(&drums_hit, b"d").unwrap();
+    fs::write(&synth_hit, b"s").unwrap();
+    fs::write(&bass, b"b").unwrap();
+
+    let mut s1 = SoundSlot::new("s1", "Drums Hit");
+    s1.audio_path = Some(PathBuf::from(r"C:\OldMachine\drums\hit.wav"));
+    let mut s2 = SoundSlot::new("s2", "Bass");
+    s2.audio_path = Some(PathBuf::from("/Users/old/bass.wav"));
+    let mut s3 = SoundSlot::new("s3", "Ambiguous Hit");
+    s3.audio_path = Some(PathBuf::from("/Users/old/other/hit.wav"));
+    let mut page = Page::new("p1", "Live");
+    page.slots = vec![s1, s2, s3];
+
+    let mut cfg = AppConfig {
+        pages: vec![page],
+        window: Some(WindowGeometry {
+            x: Some(-32000.0),
+            y: Some(150.0),
+            width: 100.0,
+            height: f32::NAN,
+            maximized: true,
+        }),
+        ..Default::default()
+    };
+    cfg.normalize();
+
+    let cfg_path = dir.path.join("exported.json");
+    save_to_path(&cfg_path, &cfg).expect("save normalized phase 6 config");
+    let mut loaded = load_from_path(&cfg_path).expect("reload phase 6 config");
+
+    assert_eq!(
+        loaded.window,
+        Some(WindowGeometry {
+            x: None,
+            y: Some(150.0),
+            width: MIN_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: true,
+        })
+    );
+
+    let missing_before = find_missing_audio_paths(&loaded);
+    assert_eq!(missing_before.len(), 3);
+
+    let report = relocate_missing_paths_in_folder(&mut loaded, &audio_root).expect("relocate");
+    assert_eq!(report.relocated_count, 2);
+    assert_eq!(report.still_missing_count, 1);
+    assert_eq!(report.ambiguous_slots, vec!["s3".to_string()]);
+    assert_eq!(loaded.pages[0].slots[0].audio_path, Some(drums_hit));
+    assert_eq!(loaded.pages[0].slots[1].audio_path, Some(bass));
+    assert_eq!(
+        loaded.pages[0].slots[2].audio_path,
+        Some(PathBuf::from("/Users/old/other/hit.wav"))
+    );
 }
