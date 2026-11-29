@@ -1,0 +1,705 @@
+mod backend;
+mod passthrough;
+mod protocol;
+mod worker;
+
+pub use backend::CpalRodioBackend;
+pub use passthrough::{PassthroughSource, SpscAudioRing};
+pub use protocol::{
+    AudioBackend, AudioCommand, AudioEvent, AudioPlayer, OutputConfigRequest, OutputOpenResult,
+    PassthroughOpenResult, effective_volume, find_matching_device_index,
+};
+pub use worker::AudioEngine;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+
+    use rodio::Source;
+
+    use crate::model::{AudioRoutingConfig, InputPassthroughConfig, clamp_volume};
+
+    #[derive(Debug, Clone)]
+    struct FakePlayerState {
+        volume: f32,
+        paused: bool,
+        stopped: bool,
+        empty: bool,
+        looped: bool,
+        path: PathBuf,
+    }
+
+    #[derive(Debug, Clone)]
+    struct FakePlayer {
+        state: Arc<Mutex<FakePlayerState>>,
+    }
+
+    impl FakePlayer {
+        fn new(path: PathBuf, volume: f32, looped: bool) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(FakePlayerState {
+                    volume,
+                    paused: false,
+                    stopped: false,
+                    empty: false,
+                    looped,
+                    path,
+                })),
+            }
+        }
+
+        fn snapshot(&self) -> FakePlayerState {
+            self.state.lock().unwrap().clone()
+        }
+
+        fn mark_finished(&self) {
+            self.state.lock().unwrap().empty = true;
+        }
+    }
+
+    impl AudioPlayer for FakePlayer {
+        fn set_volume(&self, volume: f32) {
+            self.state.lock().unwrap().volume = volume;
+        }
+
+        fn pause(&self) {
+            self.state.lock().unwrap().paused = true;
+        }
+
+        fn play(&self) {
+            self.state.lock().unwrap().paused = false;
+        }
+
+        fn stop(&self) {
+            let mut guard = self.state.lock().unwrap();
+            guard.stopped = true;
+            guard.empty = true;
+        }
+
+        fn is_paused(&self) -> bool {
+            self.state.lock().unwrap().paused
+        }
+
+        fn empty(&self) -> bool {
+            self.state.lock().unwrap().empty
+        }
+    }
+
+    #[derive(Debug, Default, Clone)]
+    struct FakeBackendControls {
+        devices: Vec<String>,
+        input_devices: Vec<String>,
+        fail_list_devices: bool,
+        fail_open_devices: Vec<String>,
+        fail_paths: Vec<PathBuf>,
+        open_calls: Vec<OutputConfigRequest>,
+        created_players: Vec<(PathBuf, FakePlayer)>,
+        passthrough_active: bool,
+        passthrough_muted: bool,
+        passthrough_volume: f32,
+        passthrough_async_error: Option<String>,
+    }
+
+    #[derive(Clone)]
+    struct FakeBackend {
+        controls: Arc<Mutex<FakeBackendControls>>,
+        active_outputs: Vec<String>,
+    }
+
+    impl FakeBackend {
+        fn new(devices: Vec<&str>) -> (Self, Arc<Mutex<FakeBackendControls>>) {
+            let controls = Arc::new(Mutex::new(FakeBackendControls {
+                devices: devices.into_iter().map(str::to_string).collect(),
+                input_devices: vec!["Default Mic".to_string()],
+                passthrough_volume: 1.0,
+                ..Default::default()
+            }));
+            (
+                Self {
+                    controls: Arc::clone(&controls),
+                    active_outputs: Vec::new(),
+                },
+                controls,
+            )
+        }
+    }
+
+    impl AudioBackend for FakeBackend {
+        type Player = FakePlayer;
+
+        fn list_output_devices(&self) -> Result<Vec<String>, String> {
+            let guard = self.controls.lock().unwrap();
+            if guard.fail_list_devices {
+                Err("simulated device enumeration failure".to_string())
+            } else {
+                Ok(guard.devices.clone())
+            }
+        }
+
+        fn list_input_devices(&self) -> Result<Vec<String>, String> {
+            let guard = self.controls.lock().unwrap();
+            if guard.fail_list_devices {
+                Err("simulated input enumeration failure".to_string())
+            } else {
+                Ok(guard.input_devices.clone())
+            }
+        }
+
+        fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
+            let mut guard = self.controls.lock().unwrap();
+            guard.open_calls.push(request.clone());
+            self.active_outputs.clear();
+
+            let requested = request
+                .primary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut warnings = Vec::new();
+            let mut primary_active = None;
+
+            if let Some(req) = requested {
+                if let Some(idx) = find_matching_device_index(&guard.devices, req) {
+                    let name = guard.devices[idx].clone();
+                    if !guard.fail_open_devices.contains(&name) {
+                        primary_active = Some(name);
+                    } else {
+                        warnings.push(format!(
+                            "failed to open requested output device '{req}'; falling back to default"
+                        ));
+                    }
+                } else {
+                    warnings.push(format!(
+                        "requested output device '{req}' not found; falling back to default"
+                    ));
+                }
+            }
+
+            if primary_active.is_none() {
+                primary_active = guard
+                    .devices
+                    .iter()
+                    .find(|d| !guard.fail_open_devices.contains(d))
+                    .cloned();
+            }
+
+            let Some(primary_name) = primary_active else {
+                return OutputOpenResult {
+                    active_devices: Vec::new(),
+                    primary_active: None,
+                    warnings,
+                    error: Some("no usable audio output device found".to_string()),
+                };
+            };
+
+            self.active_outputs.push(primary_name.clone());
+            for extra in &request.extras {
+                let trimmed = extra.trim();
+                if trimmed.is_empty() || self.active_outputs.iter().any(|d| d == trimmed) {
+                    continue;
+                }
+                if find_matching_device_index(&guard.devices, trimmed).is_some()
+                    && !guard.fail_open_devices.contains(&trimmed.to_string())
+                {
+                    self.active_outputs.push(trimmed.to_string());
+                } else {
+                    warnings.push(format!("extra output '{trimmed}' skipped"));
+                }
+            }
+
+            OutputOpenResult {
+                active_devices: self.active_outputs.clone(),
+                primary_active: Some(primary_name),
+                warnings,
+                error: None,
+            }
+        }
+
+        fn start_playback(
+            &self,
+            path: &Path,
+            volume: f32,
+            looped: bool,
+        ) -> Result<Vec<Self::Player>, String> {
+            if self.active_outputs.is_empty() {
+                return Err("no active audio output device".to_string());
+            }
+
+            let mut guard = self.controls.lock().unwrap();
+            if guard.fail_paths.iter().any(|p| p == path) {
+                return Err(format!("failed to decode audio file '{}'", path.display()));
+            }
+
+            let mut players = Vec::with_capacity(self.active_outputs.len());
+            for _ in &self.active_outputs {
+                let player = FakePlayer::new(path.to_path_buf(), volume, looped);
+                guard
+                    .created_players
+                    .push((path.to_path_buf(), player.clone()));
+                players.push(player);
+            }
+            Ok(players)
+        }
+
+        fn configure_passthrough(
+            &mut self,
+            config: &InputPassthroughConfig,
+        ) -> PassthroughOpenResult {
+            let mut guard = self.controls.lock().unwrap();
+            guard.passthrough_muted = config.muted;
+            guard.passthrough_volume = clamp_volume(config.volume);
+            if !config.enabled {
+                guard.passthrough_active = false;
+                return PassthroughOpenResult {
+                    active: false,
+                    active_input_device: None,
+                    active_output_devices: Vec::new(),
+                    warnings: Vec::new(),
+                    error: None,
+                };
+            }
+            let targets = if config.output_devices.is_empty() {
+                self.active_outputs.clone()
+            } else {
+                config.output_devices.clone()
+            };
+            if targets.is_empty() {
+                guard.passthrough_active = false;
+                return PassthroughOpenResult {
+                    active: false,
+                    active_input_device: None,
+                    active_output_devices: Vec::new(),
+                    warnings: Vec::new(),
+                    error: Some("no usable output device available for passthrough".to_string()),
+                };
+            }
+            let input = config
+                .input_device
+                .clone()
+                .or_else(|| guard.input_devices.first().cloned());
+            guard.passthrough_active = true;
+            PassthroughOpenResult {
+                active: true,
+                active_input_device: input,
+                active_output_devices: targets,
+                warnings: Vec::new(),
+                error: None,
+            }
+        }
+
+        fn update_passthrough_controls(&mut self, muted: bool, volume: f32) {
+            let mut guard = self.controls.lock().unwrap();
+            guard.passthrough_muted = muted;
+            guard.passthrough_volume = clamp_volume(volume);
+        }
+
+        fn take_passthrough_async_error(&mut self) -> Option<String> {
+            self.controls.lock().unwrap().passthrough_async_error.take()
+        }
+    }
+
+    fn recv_until<F>(engine: &AudioEngine, mut predicate: F) -> Vec<AudioEvent>
+    where
+        F: FnMut(&AudioEvent) -> bool,
+    {
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            while let Some(ev) = engine.try_recv_event() {
+                let done = predicate(&ev);
+                events.push(ev);
+                if done {
+                    return events;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out waiting for expected AudioEvent; received: {events:?}");
+    }
+
+    #[test]
+    fn effective_volume_clamps_bounds_and_non_finite() {
+        assert!((effective_volume(0.5, 0.5) - 0.25).abs() < f32::EPSILON);
+        assert_eq!(effective_volume(-1.0, 0.8), 0.0);
+        assert_eq!(effective_volume(1.5, 2.0), 1.0);
+        assert_eq!(effective_volume(f32::NAN, 0.5), 0.5);
+        assert_eq!(effective_volume(0.4, f32::INFINITY), 0.4);
+        assert_eq!(effective_volume(f32::NEG_INFINITY, f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn find_matching_device_index_matches_exact_name() {
+        let devices = vec![
+            "Speakers".to_string(),
+            "Headphones".to_string(),
+            "Virtual Cable".to_string(),
+        ];
+        assert_eq!(find_matching_device_index(&devices, "Headphones"), Some(1));
+        assert_eq!(find_matching_device_index(&devices, "headphones"), None);
+        assert_eq!(find_matching_device_index(&devices, "Missing"), None);
+    }
+
+    #[test]
+    fn startup_device_fallback_and_no_devices_error_without_panic() {
+        // Case 1: missing requested device falls back to first available device.
+        let (backend, _controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                output_device: Some("Missing Device".to_string()),
+                master_volume: 0.8,
+                ..Default::default()
+            },
+        );
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(matches!(
+            &events[0],
+            AudioEvent::OutputDeviceChanged {
+                requested: Some(req),
+                active: Some(act),
+                fallback_reason: Some(_),
+                ..
+            } if req == "Missing Device" && act == "Speakers"
+        ));
+        assert!(matches!(
+            &events[1],
+            AudioEvent::DevicesUpdated {
+                devices,
+                active_device: Some(act),
+                ..
+            } if devices == &vec!["Speakers".to_string(), "Headphones".to_string()] && act == "Speakers"
+        ));
+        drop(engine);
+
+        // Case 2: no usable devices emits PlaybackError and Play fails cleanly.
+        let (empty_backend, _) = FakeBackend::new(vec![]);
+        let engine =
+            AudioEngine::spawn_with_backend(move || empty_backend, AudioRoutingConfig::default());
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::OutputDeviceChanged { active: None, .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::PlaybackError { slot_id: None, .. }))
+        );
+
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "s1".to_string(),
+                path: PathBuf::from("horn.wav"),
+                volume: 1.0,
+                looped: false,
+            })
+            .unwrap();
+        let play_events = recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PlaybackError {
+                    slot_id: Some(_),
+                    ..
+                }
+            )
+        });
+        assert!(matches!(
+            play_events.last(),
+            Some(AudioEvent::PlaybackError {
+                slot_id: Some(id),
+                ..
+            }) if id == "s1"
+        ));
+    }
+
+    #[test]
+    fn playback_lifecycle_volumes_replay_and_natural_completion() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                output_device: Some("Speakers".to_string()),
+                master_volume: 0.5,
+                ..Default::default()
+            },
+        );
+        let _ = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        // Play slot s1
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "s1".to_string(),
+                path: PathBuf::from("a.wav"),
+                volume: 0.8,
+                looped: false,
+            })
+            .unwrap();
+        let evs = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s1"),
+        );
+        assert!(evs.contains(&AudioEvent::PlaybackStarted {
+            slot_id: "s1".to_string(),
+            looped: false,
+        }));
+
+        let first_player = controls.lock().unwrap().created_players[0].1.clone();
+        assert!((first_player.snapshot().volume - 0.4).abs() < f32::EPSILON);
+        assert!(!first_player.snapshot().looped);
+
+        // Pause & Resume
+        engine
+            .send(AudioCommand::Pause {
+                slot_id: "s1".to_string(),
+            })
+            .unwrap();
+        let _ = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackPaused { slot_id } if slot_id == "s1"),
+        );
+        assert!(first_player.is_paused());
+
+        engine
+            .send(AudioCommand::Resume {
+                slot_id: "s1".to_string(),
+            })
+            .unwrap();
+        let _ = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackResumed { slot_id } if slot_id == "s1"),
+        );
+        assert!(!first_player.is_paused());
+
+        // SetSlotVolume & SetMasterVolume live updates
+        engine
+            .send(AudioCommand::SetSlotVolume {
+                slot_id: "s1".to_string(),
+                volume: 0.5,
+            })
+            .unwrap();
+        engine
+            .send(AudioCommand::SetMasterVolume { volume: 1.0 })
+            .unwrap();
+        // Send a RefreshDevices as a barrier to ensure previous commands were processed.
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        let _ = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!((first_player.snapshot().volume - 0.5).abs() < f32::EPSILON);
+
+        // Replaying s1 stops the previous player before starting the new one.
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "s1".to_string(),
+                path: PathBuf::from("b.wav"),
+                volume: 0.6,
+                looped: false,
+            })
+            .unwrap();
+        let replay_evs = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s1"),
+        );
+        assert!(replay_evs.contains(&AudioEvent::PlaybackStopped {
+            slot_id: "s1".to_string(),
+        }));
+        assert!(first_player.snapshot().stopped);
+
+        let second_player = controls.lock().unwrap().created_players[1].1.clone();
+        assert_eq!(second_player.snapshot().path, PathBuf::from("b.wav"));
+
+        // Natural completion via empty() polling
+        second_player.mark_finished();
+        let finish_evs = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackStopped { slot_id } if slot_id == "s1"),
+        );
+        assert_eq!(
+            finish_evs,
+            vec![AudioEvent::PlaybackStopped {
+                slot_id: "s1".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn silence_all_select_device_and_corrupt_file_error() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        controls
+            .lock()
+            .unwrap()
+            .fail_paths
+            .push(PathBuf::from("corrupt.wav"));
+
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                output_device: Some("Speakers".to_string()),
+                master_volume: 1.0,
+                ..Default::default()
+            },
+        );
+        let _ = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        // Corrupt/missing file emits PlaybackError without crashing worker.
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "bad".to_string(),
+                path: PathBuf::from("corrupt.wav"),
+                volume: 1.0,
+                looped: false,
+            })
+            .unwrap();
+        let _ = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackError { slot_id: Some(id), .. } if id == "bad"),
+        );
+
+        // Start two slots, then SilenceAll
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "s1".to_string(),
+                path: PathBuf::from("one.wav"),
+                volume: 1.0,
+                looped: true,
+            })
+            .unwrap();
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "s2".to_string(),
+                path: PathBuf::from("two.wav"),
+                volume: 1.0,
+                looped: false,
+            })
+            .unwrap();
+        let _ = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s2"),
+        );
+
+        engine.send(AudioCommand::SilenceAll).unwrap();
+        let mut stopped = Vec::new();
+        for _ in 0..100 {
+            while let Some(ev) = engine.try_recv_event() {
+                if let AudioEvent::PlaybackStopped { slot_id } = ev {
+                    stopped.push(slot_id);
+                }
+            }
+            if stopped.len() == 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        stopped.sort();
+        assert_eq!(stopped, vec!["s1".to_string(), "s2".to_string()]);
+
+        // Start s3 then SelectOutputDevice stops s3 before switching device.
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "s3".to_string(),
+                path: PathBuf::from("three.wav"),
+                volume: 1.0,
+                looped: true,
+            })
+            .unwrap();
+        let _ = recv_until(
+            &engine,
+            |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s3"),
+        );
+
+        engine
+            .send(AudioCommand::SelectOutputDevice {
+                device_name: Some("Headphones".to_string()),
+            })
+            .unwrap();
+        let switch_evs = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::OutputDeviceChanged { .. })
+        });
+        assert!(switch_evs.contains(&AudioEvent::PlaybackStopped {
+            slot_id: "s3".to_string(),
+        }));
+        assert!(switch_evs.contains(&AudioEvent::OutputDeviceChanged {
+            requested: Some("Headphones".to_string()),
+            active: Some("Headphones".to_string()),
+            active_devices: vec!["Headphones".to_string()],
+            warnings: Vec::new(),
+            fallback_reason: None,
+        }));
+    }
+
+    #[test]
+    fn spsc_audio_ring_atomic_frames_cap_and_drain() {
+        let ring = SpscAudioRing::new(2, 4, 2);
+        assert!(ring.push_frame(&[0.25, -0.25]));
+        assert!(ring.push_frame(&[0.5, -0.5]));
+        // Capped at max_buffered_frames = 2
+        assert!(!ring.push_frame(&[0.75, -0.75]));
+        // Wrong channel count rejected
+        assert!(!ring.push_frame(&[1.0]));
+
+        let mut out = [0.0f32; 2];
+        assert!(ring.pop_frame(&mut out));
+        assert_eq!(out, [0.25, -0.25]);
+        assert!(ring.pop_frame(&mut out));
+        assert_eq!(out, [0.5, -0.5]);
+        assert!(!ring.pop_frame(&mut out));
+
+        // Drain clears buffered frames
+        assert!(ring.push_frame(&[0.9, -0.9]));
+        ring.drain();
+        assert!(!ring.pop_frame(&mut out));
+    }
+
+    #[test]
+    fn passthrough_source_underrun_mute_gain_and_stop() {
+        let ring = Arc::new(SpscAudioRing::new(2, 8, 4));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let muted = Arc::new(AtomicBool::new(false));
+        let gain_bits = Arc::new(AtomicU32::new(0.5f32.to_bits()));
+
+        let mut src = PassthroughSource::new(
+            Arc::clone(&ring),
+            2,
+            48_000,
+            Arc::clone(&stopped),
+            Arc::clone(&muted),
+            Arc::clone(&gain_bits),
+        );
+        assert_eq!(src.channels().get(), 2);
+        assert_eq!(src.sample_rate().get(), 48_000);
+
+        // Underrun produces 0.0
+        assert_eq!(src.next(), Some(0.0));
+        assert_eq!(src.next(), Some(0.0));
+
+        // Frame with gain = 0.5
+        assert!(ring.push_frame(&[0.8, -0.4]));
+        assert!((src.next().unwrap() - 0.4).abs() < 1e-6);
+        assert!((src.next().unwrap() - (-0.2)).abs() < 1e-6);
+
+        // Mute drains ring and outputs 0.0
+        assert!(ring.push_frame(&[0.9, -0.9]));
+        muted.store(true, Ordering::Release);
+        assert_eq!(src.next(), Some(0.0));
+        assert_eq!(src.next(), Some(0.0));
+        muted.store(false, Ordering::Release);
+        assert_eq!(src.next(), Some(0.0));
+
+        // Stop ends iterator
+        stopped.store(true, Ordering::Release);
+        assert_eq!(src.next(), None);
+    }
+}

@@ -1,0 +1,637 @@
+use std::fs::File;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use cpal::Sample;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+
+use crate::model::{InputPassthroughConfig, MAX_BUFFER_FRAMES, MIN_BUFFER_FRAMES, clamp_volume};
+
+use super::passthrough::{PassthroughSource, SpscAudioRing};
+use super::protocol::{AudioBackend, OutputConfigRequest, OutputOpenResult, PassthroughOpenResult};
+
+const DEFAULT_PASSTHROUGH_RING_FRAMES: usize = 4096;
+const DEFAULT_PASSTHROUGH_MAX_BUFFERED_FRAMES: usize = 2048;
+
+pub struct CpalRodioBackend {
+    host: cpal::Host,
+    playback_sinks: Vec<(String, MixerDeviceSink)>,
+    passthrough_extra_sinks: Vec<(String, MixerDeviceSink)>,
+    passthrough_stream: Option<cpal::Stream>,
+    passthrough_players: Vec<(Player, Arc<AtomicBool>)>,
+    passthrough_muted: Arc<AtomicBool>,
+    passthrough_gain_bits: Arc<AtomicU32>,
+    passthrough_async_error: Arc<Mutex<Option<String>>>,
+}
+
+impl CpalRodioBackend {
+    pub fn new() -> Self {
+        Self {
+            host: cpal::default_host(),
+            playback_sinks: Vec::new(),
+            passthrough_extra_sinks: Vec::new(),
+            passthrough_stream: None,
+            passthrough_players: Vec::new(),
+            passthrough_muted: Arc::new(AtomicBool::new(false)),
+            passthrough_gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            passthrough_async_error: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn open_device_sink(
+        device: cpal::Device,
+        buffer_frames: Option<u32>,
+        warnings: &mut Vec<String>,
+        label: &str,
+    ) -> Result<MixerDeviceSink, String> {
+        let clamped_frames = buffer_frames.map(|f| f.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES));
+        if let Some(frames) = clamped_frames {
+            match DeviceSinkBuilder::from_device(device.clone()) {
+                Ok(builder) => {
+                    match builder
+                        .with_buffer_size(cpal::BufferSize::Fixed(frames))
+                        .open_stream()
+                    {
+                        Ok(mut sink) => {
+                            sink.log_on_drop(false);
+                            return Ok(sink);
+                        }
+                        Err(err) => {
+                            warnings.push(format!(
+                                "fixed buffer ({frames} frames) failed on '{label}': {err}; using default buffer"
+                            ));
+                        }
+                    }
+                }
+                Err(err) => {
+                    warnings.push(format!(
+                        "fixed buffer ({frames} frames) unavailable on '{label}': {err}; using default buffer"
+                    ));
+                }
+            }
+        }
+
+        let mut sink = DeviceSinkBuilder::from_device(device)
+            .map_err(|err| err.to_string())?
+            .open_stream()
+            .map_err(|err| err.to_string())?;
+        sink.log_on_drop(false);
+        Ok(sink)
+    }
+
+    fn stop_passthrough_internal(&mut self) {
+        for (player, stopped) in self.passthrough_players.drain(..) {
+            stopped.store(true, Ordering::Release);
+            player.stop();
+        }
+        self.passthrough_stream = None;
+        self.passthrough_extra_sinks.clear();
+        if let Ok(mut guard) = self.passthrough_async_error.lock() {
+            *guard = None;
+        }
+    }
+
+    fn open_named_output_device(
+        &self,
+        name: &str,
+        buffer_frames: Option<u32>,
+        warnings: &mut Vec<String>,
+    ) -> Result<MixerDeviceSink, String> {
+        let devices = self
+            .host
+            .output_devices()
+            .map_err(|err| format!("failed to enumerate output devices: {err}"))?;
+        let device = devices
+            .into_iter()
+            .find(|d| d.to_string() == name)
+            .ok_or_else(|| format!("output device '{name}' was not found"))?;
+        Self::open_device_sink(device, buffer_frames, warnings, name)
+    }
+
+    fn build_typed_input_stream<T>(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        channels: usize,
+        rings: Vec<Arc<SpscAudioRing>>,
+        async_error: Arc<Mutex<Option<String>>>,
+    ) -> Result<cpal::Stream, String>
+    where
+        T: cpal::SizedSample + Sample,
+        f32: cpal::FromSample<T>,
+    {
+        let mut frame = vec![0.0f32; channels];
+        device
+            .build_input_stream(
+                config,
+                move |data: &[T], _| {
+                    for chunk in data.chunks_exact(channels) {
+                        for (dst, &src) in frame.iter_mut().zip(chunk.iter()) {
+                            *dst = src.to_sample::<f32>();
+                        }
+                        for ring in &rings {
+                            let _ = ring.push_frame(&frame);
+                        }
+                    }
+                },
+                move |err| {
+                    if let Ok(mut guard) = async_error.lock() {
+                        *guard = Some(format!("input passthrough stream error: {err}"));
+                    }
+                },
+                None,
+            )
+            .map_err(|err| err.to_string())
+    }
+}
+
+impl Default for CpalRodioBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioBackend for CpalRodioBackend {
+    type Player = Player;
+
+    fn list_output_devices(&self) -> Result<Vec<String>, String> {
+        let devices = self
+            .host
+            .output_devices()
+            .map_err(|err| format!("failed to enumerate output devices: {err}"))?;
+        Ok(devices.map(|device| device.to_string()).collect())
+    }
+
+    fn list_input_devices(&self) -> Result<Vec<String>, String> {
+        let devices = self
+            .host
+            .input_devices()
+            .map_err(|err| format!("failed to enumerate input devices: {err}"))?;
+        Ok(devices.map(|device| device.to_string()).collect())
+    }
+
+    fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
+        // Drop previous sinks before opening new streams.
+        self.stop_passthrough_internal();
+        self.playback_sinks.clear();
+
+        let mut warnings = Vec::new();
+        let requested_primary = request
+            .primary
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+
+        let mut primary_opened: Option<(String, MixerDeviceSink)> = None;
+        let mut last_error: Option<String> = None;
+
+        if let Some(req_name) = requested_primary {
+            match self.open_named_output_device(req_name, request.buffer_frames, &mut warnings) {
+                Ok(sink) => {
+                    primary_opened = Some((req_name.to_string(), sink));
+                }
+                Err(err) => {
+                    warnings.push(format!("{err}; falling back to default"));
+                }
+            }
+        }
+
+        if primary_opened.is_none() {
+            if let Some(default_device) = self.host.default_output_device() {
+                let default_name = default_device.to_string();
+                match Self::open_device_sink(
+                    default_device,
+                    request.buffer_frames,
+                    &mut warnings,
+                    &default_name,
+                ) {
+                    Ok(sink) => {
+                        primary_opened = Some((default_name, sink));
+                    }
+                    Err(err) => {
+                        last_error = Some(format!(
+                            "failed to open default output device '{default_name}': {err}"
+                        ));
+                    }
+                }
+            } else {
+                last_error = Some("no default audio output device available".to_string());
+            }
+        }
+
+        if primary_opened.is_none()
+            && let Ok(devices) = self.host.output_devices()
+        {
+            for device in devices {
+                let device_name = device.to_string();
+                match Self::open_device_sink(
+                    device,
+                    request.buffer_frames,
+                    &mut warnings,
+                    &device_name,
+                ) {
+                    Ok(sink) => {
+                        primary_opened = Some((device_name, sink));
+                        break;
+                    }
+                    Err(err) => {
+                        last_error = Some(format!(
+                            "failed to open output device '{device_name}': {err}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        let Some((primary_name, primary_sink)) = primary_opened else {
+            return OutputOpenResult {
+                active_devices: Vec::new(),
+                primary_active: None,
+                warnings,
+                error: last_error
+                    .or_else(|| Some("no usable audio output device found".to_string())),
+            };
+        };
+
+        self.playback_sinks
+            .push((primary_name.clone(), primary_sink));
+
+        for extra in &request.extras {
+            let trimmed = extra.trim();
+            if trimmed.is_empty()
+                || self
+                    .playback_sinks
+                    .iter()
+                    .any(|(existing, _)| existing == trimmed)
+            {
+                continue;
+            }
+            match self.open_named_output_device(trimmed, request.buffer_frames, &mut warnings) {
+                Ok(sink) => {
+                    self.playback_sinks.push((trimmed.to_string(), sink));
+                }
+                Err(err) => {
+                    warnings.push(format!("extra output '{trimmed}' skipped: {err}"));
+                }
+            }
+        }
+
+        let active_devices = self
+            .playback_sinks
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+
+        OutputOpenResult {
+            active_devices,
+            primary_active: Some(primary_name),
+            warnings,
+            error: None,
+        }
+    }
+
+    fn start_playback(
+        &self,
+        path: &Path,
+        volume: f32,
+        looped: bool,
+    ) -> Result<Vec<Self::Player>, String> {
+        if self.playback_sinks.is_empty() {
+            return Err("no active audio output device".to_string());
+        }
+
+        let vol = clamp_volume(volume);
+        let mut players = Vec::with_capacity(self.playback_sinks.len());
+        for (_, sink) in &self.playback_sinks {
+            let file = File::open(path)
+                .map_err(|err| format!("failed to open audio file '{}': {err}", path.display()))?;
+            let decoder = Decoder::try_from(file).map_err(|err| {
+                format!("failed to decode audio file '{}': {err}", path.display())
+            })?;
+
+            let player = Player::connect_new(sink.mixer());
+            player.set_volume(vol);
+            if looped {
+                player.append(decoder.repeat_infinite());
+            } else {
+                player.append(decoder);
+            }
+            players.push(player);
+        }
+        Ok(players)
+    }
+
+    fn configure_passthrough(&mut self, config: &InputPassthroughConfig) -> PassthroughOpenResult {
+        self.stop_passthrough_internal();
+        self.update_passthrough_controls(config.muted, config.volume);
+
+        if !config.enabled {
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings: Vec::new(),
+                error: None,
+            };
+        }
+
+        let mut warnings = Vec::new();
+
+        // Resolve target output sinks: empty means follow playback_sinks.
+        let mut target_names: Vec<String> = Vec::new();
+        if config.output_devices.is_empty() {
+            for (name, _) in &self.playback_sinks {
+                target_names.push(name.clone());
+            }
+        } else {
+            for requested in &config.output_devices {
+                let trimmed = requested.trim();
+                if trimmed.is_empty() || target_names.iter().any(|n| n == trimmed) {
+                    continue;
+                }
+                if self.playback_sinks.iter().any(|(n, _)| n == trimmed) {
+                    target_names.push(trimmed.to_string());
+                } else {
+                    match self.open_named_output_device(trimmed, None, &mut warnings) {
+                        Ok(sink) => {
+                            self.passthrough_extra_sinks
+                                .push((trimmed.to_string(), sink));
+                            target_names.push(trimmed.to_string());
+                        }
+                        Err(err) => {
+                            warnings.push(format!("passthrough target '{trimmed}' skipped: {err}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        if target_names.is_empty() {
+            self.passthrough_extra_sinks.clear();
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings,
+                error: Some("no usable output device available for passthrough".to_string()),
+            };
+        }
+
+        // Resolve input device.
+        let requested_input = config
+            .input_device
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut input_device: Option<cpal::Device> = None;
+
+        if let Some(req_in) = requested_input {
+            match self.host.input_devices() {
+                Ok(devices) => {
+                    if let Some(dev) = devices.into_iter().find(|d| d.to_string() == req_in) {
+                        input_device = Some(dev);
+                    } else {
+                        warnings.push(format!(
+                            "requested input device '{req_in}' was not found; falling back to default"
+                        ));
+                    }
+                }
+                Err(err) => {
+                    warnings.push(format!(
+                        "failed to enumerate input devices: {err}; falling back to default"
+                    ));
+                }
+            }
+        }
+
+        let input_device = match input_device.or_else(|| self.host.default_input_device()) {
+            Some(dev) => dev,
+            None => {
+                self.passthrough_extra_sinks.clear();
+                return PassthroughOpenResult {
+                    active: false,
+                    active_input_device: None,
+                    active_output_devices: Vec::new(),
+                    warnings,
+                    error: Some("no usable audio input device available".to_string()),
+                };
+            }
+        };
+
+        let active_input_name = input_device.to_string();
+        let supported_cfg = match input_device.default_input_config() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.passthrough_extra_sinks.clear();
+                return PassthroughOpenResult {
+                    active: false,
+                    active_input_device: None,
+                    active_output_devices: Vec::new(),
+                    warnings,
+                    error: Some(format!(
+                        "failed to query default input config for '{active_input_name}': {err}"
+                    )),
+                };
+            }
+        };
+
+        let sample_format = supported_cfg.sample_format();
+        let channels = supported_cfg.channels();
+        let sample_rate = supported_cfg.sample_rate();
+        let mut stream_cfg: cpal::StreamConfig = supported_cfg.into();
+        let requested_frames = config
+            .buffer_frames
+            .map(|f| f.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES));
+        if let Some(frames) = requested_frames {
+            stream_cfg.buffer_size = cpal::BufferSize::Fixed(frames);
+        }
+
+        let ring_frames = requested_frames
+            .map(|f| (f as usize) * 4)
+            .unwrap_or(DEFAULT_PASSTHROUGH_RING_FRAMES)
+            .max(1024);
+        let max_buffered_frames = requested_frames
+            .map(|f| (f as usize) * 2)
+            .unwrap_or(DEFAULT_PASSTHROUGH_MAX_BUFFERED_FRAMES)
+            .max(512);
+
+        let mut rings = Vec::with_capacity(target_names.len());
+        let mut pending_players = Vec::with_capacity(target_names.len());
+
+        for name in &target_names {
+            let sink = self
+                .playback_sinks
+                .iter()
+                .chain(self.passthrough_extra_sinks.iter())
+                .find(|(n, _)| n == name)
+                .map(|(_, s)| s);
+            let Some(sink) = sink else {
+                continue;
+            };
+            let ring = Arc::new(SpscAudioRing::new(
+                usize::from(channels),
+                ring_frames,
+                max_buffered_frames,
+            ));
+            let stopped = Arc::new(AtomicBool::new(false));
+            let source = PassthroughSource::new(
+                Arc::clone(&ring),
+                channels,
+                sample_rate,
+                Arc::clone(&stopped),
+                Arc::clone(&self.passthrough_muted),
+                Arc::clone(&self.passthrough_gain_bits),
+            );
+            let player = Player::connect_new(sink.mixer());
+            player.append(source);
+            rings.push(ring);
+            pending_players.push((player, stopped));
+        }
+
+        let build_stream = |cfg: cpal::StreamConfig, rings_clone: Vec<Arc<SpscAudioRing>>| {
+            let ch = usize::from(channels);
+            let err_arc = Arc::clone(&self.passthrough_async_error);
+            match sample_format {
+                cpal::SampleFormat::F32 => Self::build_typed_input_stream::<f32>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::I16 => Self::build_typed_input_stream::<i16>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::U16 => Self::build_typed_input_stream::<u16>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::I32 => Self::build_typed_input_stream::<i32>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::I24 => Self::build_typed_input_stream::<cpal::I24>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::U24 => Self::build_typed_input_stream::<cpal::U24>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::I8 => Self::build_typed_input_stream::<i8>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::U8 => Self::build_typed_input_stream::<u8>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                cpal::SampleFormat::F64 => Self::build_typed_input_stream::<f64>(
+                    &input_device,
+                    cfg,
+                    ch,
+                    rings_clone,
+                    err_arc,
+                ),
+                _ => Err("unsupported input sample format".to_string()),
+            }
+        };
+
+        let stream_res = match build_stream(stream_cfg, rings.clone()) {
+            Ok(s) => Ok(s),
+            Err(err) if requested_frames.is_some() => {
+                warnings.push(format!(
+                    "fixed input buffer failed on '{active_input_name}': {err}; using default buffer"
+                ));
+                stream_cfg.buffer_size = cpal::BufferSize::Default;
+                build_stream(stream_cfg, rings)
+            }
+            Err(err) => Err(err),
+        };
+
+        let stream = match stream_res {
+            Ok(s) => s,
+            Err(err) => {
+                for (player, stopped) in pending_players {
+                    stopped.store(true, Ordering::Release);
+                    player.stop();
+                }
+                self.passthrough_extra_sinks.clear();
+                return PassthroughOpenResult {
+                    active: false,
+                    active_input_device: None,
+                    active_output_devices: Vec::new(),
+                    warnings,
+                    error: Some(format!(
+                        "failed to build input stream on '{active_input_name}': {err}"
+                    )),
+                };
+            }
+        };
+
+        if let Err(err) = stream.play() {
+            for (player, stopped) in pending_players {
+                stopped.store(true, Ordering::Release);
+                player.stop();
+            }
+            self.passthrough_extra_sinks.clear();
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings,
+                error: Some(format!(
+                    "failed to start input stream on '{active_input_name}': {err}"
+                )),
+            };
+        }
+
+        self.passthrough_players = pending_players;
+        self.passthrough_stream = Some(stream);
+
+        PassthroughOpenResult {
+            active: true,
+            active_input_device: Some(active_input_name),
+            active_output_devices: target_names,
+            warnings,
+            error: None,
+        }
+    }
+
+    fn update_passthrough_controls(&mut self, muted: bool, volume: f32) {
+        self.passthrough_muted.store(muted, Ordering::Release);
+        let gain = clamp_volume(volume);
+        self.passthrough_gain_bits
+            .store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    fn take_passthrough_async_error(&mut self) -> Option<String> {
+        self.passthrough_async_error
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+}
