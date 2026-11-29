@@ -19,6 +19,7 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
   - Separated Global and Local hotkeys with conflict warnings, `Ctrl+F` / click-only Quick Search, Numpad vs main-digit key distinction, and advanced button behaviors (*Stop other sounds on play*, *Trigger another sound*).
 - **Phase 5 — Advanced Audio Routing (`v0.5`, `DONE`)**
   - Multi-output simultaneous playback and `cpal` microphone input passthrough with buffer/latency settings and mute toggle.
+- **Phase 5.1 — Modular Refactoring & Maintainability Split (`DONE`)**
 - **Next:** Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta).
 
 ---
@@ -67,11 +68,11 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - [x] **Input Passthrough**: route microphone input (`cpal` input stream) to selected output device(s) with configurable buffer/latency settings and a mute/toggle control.
 - **Completion Criteria:** Soundboard audio and microphone input can be routed simultaneously to multiple or virtual output devices stably.
 
-## Phase 5.1 — Modular Refactoring & Maintainability Split (`TODO`)
+## Phase 5.1 — Modular Refactoring & Maintainability Split (`DONE`)
 **Goal:** Split monolithic `src/audio.rs` and `src/ui.rs` into focused submodules without changing behavior, public APIs, or configuration schemas before Phase 6.
-- [ ] Split `src/audio.rs` into `src/audio/` (`mod.rs`, `protocol.rs`, `passthrough.rs`, `backend.rs`, `worker.rs`) while re-exporting all existing public `soundboard_kb::audio::*` symbols from `mod.rs`.
-- [ ] Split `src/ui.rs` into `src/ui/` (`mod.rs`, `controller.rs`, `input.rs`, `views/{mod.rs, top_bar.rs, grid.rs, modals.rs, routing.rs}`) while preserving `soundboard_kb::ui::{HotkeyCaptureTarget, PageSettingsState, SearchMatch, SlotEditorState, SoundboardApp}` and `src/main.rs` entry points.
-- [ ] Keep `src/model.rs`, `src/config.rs`, `src/hotkey.rs`, `src/lib.rs`, `src/main.rs`, and `tests/*.rs` intact with zero functional or JSON schema changes.
+- [x] Split `src/audio.rs` into `src/audio/` (`mod.rs`, `protocol.rs`, `passthrough.rs`, `backend.rs`, `worker.rs`) while re-exporting all existing public `soundboard_kb::audio::*` symbols from `mod.rs`.
+- [x] Split `src/ui.rs` into `src/ui/` (`mod.rs`, `controller.rs`, `input.rs`, `views/{mod.rs, top_bar.rs, grid.rs, modals.rs, routing.rs}`) while preserving `soundboard_kb::ui::{HotkeyCaptureTarget, PageSettingsState, SearchMatch, SlotEditorState, SoundboardApp}` and `src/main.rs` entry points.
+- [x] Keep `src/model.rs`, `src/config.rs`, `src/hotkey.rs`, `src/lib.rs`, `src/main.rs`, and `tests/*.rs` intact with zero functional or JSON schema changes.
 - **Completion Criteria:** All existing unit and integration tests (`cargo test`), `cargo check --all-targets`, `cargo clippy --all-targets -- -D warnings`, and `cargo fmt --check` pass with unchanged public APIs and behavior.
 
 ---
