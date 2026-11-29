@@ -15,6 +15,7 @@ struct FakeBackendState {
     register_calls: Vec<HotKey>,
     unregister_calls: Vec<HotKey>,
     fail_with: HashMap<HotKey, HotkeyRegisterError>,
+    fail_unregister: HashSet<HotKey>,
     pressed_ids: Vec<u32>,
 }
 
@@ -50,6 +51,9 @@ impl HotkeyBackend for FakeHotkeyBackend {
         let mut s = self.state.borrow_mut();
         s.unregister_calls.push(hotkey);
         s.registered.remove(&hotkey);
+        if s.fail_unregister.contains(&hotkey) {
+            return Err("unregister failed".to_string());
+        }
         Ok(())
     }
 
@@ -214,4 +218,42 @@ fn diffing_sync_updates_actions_unregisters_removed_and_drop_cleans_up() {
     drop(reg);
     assert!(state.borrow().registered.is_empty());
     assert_eq!(state.borrow().unregister_calls.len(), 3);
+}
+
+#[test]
+fn canonical_duplicate_modifier_order_and_unregister_error_handling() {
+    let a = parse_hotkey("Ctrl+Shift+A").expect("Ctrl+Shift+A");
+    let b = parse_hotkey("shift+control+KeyA").expect("shift+control+KeyA");
+    assert_eq!(a, b);
+
+    let (backend, state) = FakeHotkeyBackend::new();
+    let mut reg = HotkeyRegistry::with_backend(Box::new(backend));
+
+    let mut page = Page::new("p1", "Main");
+    let mut s1 = SoundSlot::new("s1", "Alpha");
+    s1.hotkey = Some(HotkeyBinding::new("Ctrl+Shift+A"));
+    let mut s2 = SoundSlot::new("s2", "Beta");
+    s2.hotkey = Some(HotkeyBinding::new("shift+control+KeyA"));
+    page.slots = vec![s1, s2];
+
+    let mut cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let warnings = reg.sync_with_config(&cfg);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("Beta"));
+    assert_eq!(state.borrow().registered.len(), 1);
+
+    // Force unregister failure when removing the hotkey from config.
+    state.borrow_mut().fail_unregister.insert(a);
+    cfg.pages[0].slots[0].hotkey = None;
+    cfg.pages[0].slots[1].hotkey = None;
+
+    let warnings = reg.sync_with_config(&cfg);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("Failed to unregister global hotkey"));
+    assert!(warnings[0].contains("unregister failed"));
+    assert!(!reg.has_active_global_hotkeys());
 }

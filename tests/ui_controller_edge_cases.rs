@@ -610,3 +610,51 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
     assert_eq!(app.config.silence_hotkey, None);
     assert!(app.silence_hotkey_text.is_empty());
 }
+
+#[test]
+fn standalone_stop_others_three_hop_trigger_chain_and_self_trigger_guard() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, None, 1.0);
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Chain"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("a.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("b.wav"));
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("c.wav"));
+    app.assign_audio_file_to_cell(p0, 3, PathBuf::from("solo.wav"));
+
+    let s_a = app.config.pages[p0].slots[0].id.clone();
+    let s_b = app.config.pages[p0].slots[1].id.clone();
+    let s_c = app.config.pages[p0].slots[2].id.clone();
+    let s_solo = app.config.pages[p0].slots[3].id.clone();
+
+    // 3-hop trigger chain: A -> B -> C
+    app.config.pages[p0].slots[0].trigger_slot_id = Some(s_b.clone());
+    app.config.pages[p0].slots[1].trigger_slot_id = Some(s_c.clone());
+
+    app.play_slot(&s_a);
+    poll_until(&mut app, |a| {
+        a.playing_slots.contains(&s_a)
+            && a.playing_slots.contains(&s_b)
+            && a.playing_slots.contains(&s_c)
+    });
+    assert_eq!(controls.lock().unwrap().players.len(), 3);
+
+    // Standalone stop_others_on_play (without trigger_slot_id) silences A, B, and C.
+    app.config.pages[p0].slots[3].stop_others_on_play = true;
+    app.play_slot(&s_solo);
+    poll_until(&mut app, |a| {
+        a.playing_slots.contains(&s_solo)
+            && !a.playing_slots.contains(&s_a)
+            && !a.playing_slots.contains(&s_b)
+            && !a.playing_slots.contains(&s_c)
+    });
+
+    // Runtime self-trigger guard (A -> A) plays once without infinite recursion.
+    app.config.pages[p0].slots[0].trigger_slot_id = Some(s_a.clone());
+    let before_count = controls.lock().unwrap().players.len();
+    app.play_slot(&s_a);
+    poll_until(&mut app, |a| a.playing_slots.contains(&s_a));
+    assert_eq!(controls.lock().unwrap().players.len(), before_count + 1);
+}
