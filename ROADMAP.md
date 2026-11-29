@@ -20,7 +20,9 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - **Phase 5 — Advanced Audio Routing (`v0.5`, `DONE`)**
   - Multi-output simultaneous playback and `cpal` microphone input passthrough with buffer/latency settings and mute toggle.
 - **Phase 5.1 — Modular Refactoring & Maintainability Split (`DONE`)**
-- **Next:** Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta).
+- **Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta, `DONE`)**
+  - JSON export/import with missing-audio detection & relocation, persisted window size/position/maximized state, and destructive action confirmation prompts.
+- **Next:** Phase 7 — Stability Hardening & `v1.0.0` Release.
 
 ---
 
@@ -77,11 +79,11 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 
 ---
 
-## Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta)
+## Phase 6 — Portability, UX Polish & Extensibility (`v0.8` — Beta, `DONE`)
 **Goal:** Make the application comfortable for long-term use and ready for future features without reworking the core architecture.
-- [ ] **Export & Import Configuration** (`JSON`) with missing-path detection and relocation options when moving configurations to another machine.
-- [ ] Persist window size/position and provide light undo or confirmation prompts for destructive actions (deleting pages/buttons).
-- [ ] Maintain clean module boundaries (`model`, `config`, `audio`, `hotkey`, `ui`) so future features—such as audio trim, fade in/out, audio effects, or external triggers—can be added as independent modules.
+- [x] **Export & Import Configuration** (`JSON`) with missing-path detection and relocation options when moving configurations to another machine.
+- [x] Persist window size/position/maximized state and provide confirmation prompts for destructive actions (deleting pages, clearing slots, importing configs).
+- [x] Maintain clean module boundaries (`model`, `config`, `audio`, `hotkey`, `ui`) so future features—such as audio trim, fade in/out, audio effects, or external triggers—can be added as independent modules.
 - **Completion Criteria:** Configurations are portable across machines and the codebase remains cleanly separated by responsibility.
 
 ---
