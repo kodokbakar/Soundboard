@@ -181,7 +181,50 @@ impl SoundboardApp {
                 {
                     let _ = self.set_silence_local_hotkey(None);
                 }
+
+                ui.separator();
+
+                if ui.button("Export...").clicked()
+                    && let Some(path) = Self::pick_json_export_file()
+                {
+                    let _ = self.export_config_to_path(&path);
+                }
+                if ui.button("Import...").clicked()
+                    && let Some(path) = Self::pick_json_import_file()
+                {
+                    let _ = self.request_import_config(path);
+                }
             });
+
+            if !self.missing_audio_slots.is_empty() && !self.missing_banner_dismissed {
+                let missing_count = self.missing_audio_slots.len();
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        format!("{missing_count} sound file(s) could not be found on disk."),
+                    );
+                    if ui.small_button("Locate Folder...").clicked()
+                        && let Some(folder) = Self::pick_folder()
+                    {
+                        let _ = self.relocate_missing_in_folder(&folder);
+                    }
+                    if ui.small_button("Manage...").clicked() {
+                        self.missing_files_modal_open = true;
+                    }
+                    if ui.small_button("Dismiss").clicked() {
+                        self.missing_banner_dismissed = true;
+                    }
+                });
+            }
+
+            if let Some(status) = self.relocation_status.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::LIGHT_GREEN, status);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.relocation_status = None;
+                    }
+                });
+            }
 
             if let Some(warning) = self.config_warning.clone() {
                 ui.horizontal(|ui| {

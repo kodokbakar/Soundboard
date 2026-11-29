@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::model::{MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
-use crate::ui::{HotkeyCaptureTarget, SoundboardApp};
+use crate::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
 
 impl SoundboardApp {
     pub(in crate::ui) fn render_slot_editor_modal(&mut self, ui: &mut egui::Ui) {
@@ -168,7 +168,10 @@ impl SoundboardApp {
             });
 
         if clear_requested {
-            self.clear_slot_at(editor.page_index, editor.cell_index);
+            let page_idx = editor.page_index;
+            let cell_idx = editor.cell_index;
+            self.slot_editor = Some(editor);
+            self.request_clear_slot(page_idx, cell_idx);
             return;
         }
         if save_requested {
@@ -235,7 +238,9 @@ impl SoundboardApp {
             });
 
         if delete_requested {
-            self.remove_page(ps.page_index);
+            let page_idx = ps.page_index;
+            self.page_settings = Some(ps);
+            self.request_delete_page(page_idx);
             return;
         }
         if apply_requested {
@@ -250,6 +255,173 @@ impl SoundboardApp {
         }
         if keep_open {
             self.page_settings = Some(ps);
+        }
+    }
+
+    pub(in crate::ui) fn render_missing_files_modal(&mut self, ctx: &egui::Context) {
+        if !self.missing_files_modal_open {
+            return;
+        }
+
+        let mut keep_open = true;
+        let mut relocate_folder: Option<std::path::PathBuf> = None;
+        let mut relink_target: Option<(String, std::path::PathBuf)> = None;
+        let missing_snapshot = self.missing_audio_slots.clone();
+        let status_snapshot = self.relocation_status.clone();
+
+        egui::Window::new("Missing Audio Files")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                if missing_snapshot.is_empty() {
+                    ui.label("All sound files are resolved.");
+                } else {
+                    ui.label(format!(
+                        "{} sound file(s) could not be found at their saved paths:",
+                        missing_snapshot.len()
+                    ));
+                }
+
+                if let Some(status) = &status_snapshot {
+                    ui.colored_label(egui::Color32::LIGHT_GREEN, status);
+                }
+
+                ui.horizontal(|ui| {
+                    if ui.button("Locate Folder...").clicked()
+                        && let Some(folder) = Self::pick_folder()
+                    {
+                        relocate_folder = Some(folder);
+                    }
+                    if ui.button("Close").clicked() {
+                        keep_open = false;
+                    }
+                });
+
+                if !missing_snapshot.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .show(ui, |ui| {
+                            for item in &missing_snapshot {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.strong(format!(
+                                            "{} / {}",
+                                            item.page_name, item.slot_label
+                                        ));
+                                        ui.small(item.original_path.to_string_lossy().as_ref());
+                                    });
+                                    if ui.button("Relink...").clicked()
+                                        && let Some(new_path) = Self::pick_audio_file()
+                                    {
+                                        relink_target = Some((item.slot_id.clone(), new_path));
+                                    }
+                                });
+                                ui.separator();
+                            }
+                        });
+                }
+            });
+
+        if let Some(folder) = relocate_folder {
+            let _ = self.relocate_missing_in_folder(&folder);
+        }
+        if let Some((slot_id, new_path)) = relink_target {
+            let _ = self.relink_slot_audio(&slot_id, new_path);
+        }
+        if !keep_open {
+            self.missing_files_modal_open = false;
+        }
+    }
+
+    pub(in crate::ui) fn render_confirmation_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut pending) = self.pending_confirmation.take() else {
+            return;
+        };
+
+        if self.capturing_hotkey.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return;
+        }
+
+        let title = match &pending {
+            PendingConfirmation::DeletePage { .. } => "Confirm Delete Page",
+            PendingConfirmation::ClearSlot { .. } => "Confirm Clear Slot",
+            PendingConfirmation::ImportConfig { .. } => "Confirm Import Configuration",
+        };
+
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                match &mut pending {
+                    PendingConfirmation::DeletePage {
+                        page_name,
+                        slot_count,
+                        ..
+                    } => {
+                        ui.label(format!(
+                            "Delete page '{page_name}' and its {slot_count} slot(s)? This cannot be undone."
+                        ));
+                    }
+                    PendingConfirmation::ClearSlot { slot_label, .. } => {
+                        ui.label(format!(
+                            "Clear slot '{slot_label}'? Its audio assignment and hotkeys will be removed."
+                        ));
+                    }
+                    PendingConfirmation::ImportConfig {
+                        path,
+                        keep_current_audio,
+                        page_count,
+                        slot_count,
+                        missing_count,
+                        ..
+                    } => {
+                        ui.label(format!(
+                            "Import configuration from '{}'?",
+                            path.display()
+                        ));
+                        ui.label(format!(
+                            "This will replace your current pages with {page_count} page(s) and {slot_count} slot(s)."
+                        ));
+                        if *missing_count > 0 {
+                            ui.colored_label(
+                                egui::Color32::YELLOW,
+                                format!("{missing_count} audio file(s) in this config were not found on this machine."),
+                            );
+                        }
+                        ui.checkbox(
+                            keep_current_audio,
+                            "Keep my current audio device & passthrough settings",
+                        );
+                    }
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let confirm_label = match &pending {
+                        PendingConfirmation::DeletePage { .. } => "Delete Page",
+                        PendingConfirmation::ClearSlot { .. } => "Clear Slot",
+                        PendingConfirmation::ImportConfig { .. } => "Import & Replace",
+                    };
+                    if ui.button(confirm_label).clicked() {
+                        confirm_clicked = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if cancel_clicked {
+            return;
+        }
+        self.pending_confirmation = Some(pending);
+        if confirm_clicked {
+            self.confirm_pending_action();
         }
     }
 }

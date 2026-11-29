@@ -201,7 +201,7 @@ impl SoundboardApp {
                     GridAction::Stop(id) => self.stop_slot(&id),
                     GridAction::ToggleLoop(cell) => self.toggle_slot_loop(page_idx, cell),
                     GridAction::OpenEditor(cell) => self.open_slot_editor(page_idx, cell),
-                    GridAction::ClearSlot(cell) => self.clear_slot_at(page_idx, cell),
+                    GridAction::ClearSlot(cell) => self.request_clear_slot(page_idx, cell),
                     GridAction::AssignPickedFile(cell, path) => {
                         self.assign_audio_file_to_cell(page_idx, cell, path);
                     }

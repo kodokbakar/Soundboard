@@ -16,6 +16,12 @@ pub const MIN_BUFFER_FRAMES: u32 = 64;
 pub const MAX_BUFFER_FRAMES: u32 = 8192;
 pub const OUTPUT_BUFFER_PRESETS: &[u32] = &[256, 512, 1024, 2048];
 pub const INPUT_BUFFER_PRESETS: &[u32] = &[128, 256, 512, 1024, 2048];
+pub const MIN_WINDOW_WIDTH: f32 = 320.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 240.0;
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1024.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
+pub const MAX_WINDOW_DIM: f32 = 16384.0;
+pub const MAX_WINDOW_COORD: f32 = 16384.0;
 
 fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
@@ -42,6 +48,18 @@ pub fn clamp_volume(value: f32) -> f32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    #[serde(default)]
+    pub x: Option<f32>,
+    #[serde(default)]
+    pub y: Option<f32>,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -53,6 +71,8 @@ pub struct AppConfig {
     pub silence_hotkey: Option<HotkeyBinding>,
     #[serde(default)]
     pub silence_local_hotkey: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub window: Option<WindowGeometry>,
 }
 
 impl Default for AppConfig {
@@ -63,6 +83,7 @@ impl Default for AppConfig {
             pages: Vec::new(),
             silence_hotkey: None,
             silence_local_hotkey: None,
+            window: None,
         }
     }
 }
@@ -289,6 +310,9 @@ pub enum ValidationError {
         target: String,
         frames: u32,
     },
+    InvalidWindowGeometry {
+        reason: String,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -341,6 +365,9 @@ impl fmt::Display for ValidationError {
                     f,
                     "invalid buffer size {frames} for {target} (must be within {MIN_BUFFER_FRAMES}..={MAX_BUFFER_FRAMES})"
                 )
+            }
+            Self::InvalidWindowGeometry { reason } => {
+                write!(f, "invalid window geometry: {reason}")
             }
         }
     }
@@ -417,6 +444,28 @@ impl AppConfig {
         self.audio.passthrough.volume = clamp_volume(self.audio.passthrough.volume);
         normalize_optional_hotkey(&mut self.silence_hotkey);
         normalize_optional_hotkey(&mut self.silence_local_hotkey);
+        if let Some(w) = &mut self.window {
+            if !w.width.is_finite() || w.width <= 0.0 {
+                w.width = DEFAULT_WINDOW_WIDTH;
+            } else {
+                w.width = w.width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIM);
+            }
+            if !w.height.is_finite() || w.height <= 0.0 {
+                w.height = DEFAULT_WINDOW_HEIGHT;
+            } else {
+                w.height = w.height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIM);
+            }
+            if w.x.is_some_and(|x| {
+                !x.is_finite() || !(-MAX_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&x)
+            }) {
+                w.x = None;
+            }
+            if w.y.is_some_and(|y| {
+                !y.is_finite() || !(-MAX_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&y)
+            }) {
+                w.y = None;
+            }
+        }
 
         for page in &mut self.pages {
             page.id = page.id.trim().to_string();
@@ -520,6 +569,43 @@ impl AppConfig {
             return Err(ValidationError::BlankHotkey {
                 target: "silence_local_hotkey".to_string(),
             });
+        }
+
+        if let Some(w) = &self.window {
+            if !w.width.is_finite() || !(MIN_WINDOW_WIDTH..=MAX_WINDOW_DIM).contains(&w.width) {
+                return Err(ValidationError::InvalidWindowGeometry {
+                    reason: format!(
+                        "width {} must be finite within {MIN_WINDOW_WIDTH}..={MAX_WINDOW_DIM}",
+                        w.width
+                    ),
+                });
+            }
+            if !w.height.is_finite() || !(MIN_WINDOW_HEIGHT..=MAX_WINDOW_DIM).contains(&w.height) {
+                return Err(ValidationError::InvalidWindowGeometry {
+                    reason: format!(
+                        "height {} must be finite within {MIN_WINDOW_HEIGHT}..={MAX_WINDOW_DIM}",
+                        w.height
+                    ),
+                });
+            }
+            if let Some(x) = w.x
+                && (!x.is_finite() || !(-MAX_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&x))
+            {
+                return Err(ValidationError::InvalidWindowGeometry {
+                    reason: format!(
+                        "x coordinate {x} must be finite within -{MAX_WINDOW_COORD}..={MAX_WINDOW_COORD}"
+                    ),
+                });
+            }
+            if let Some(y) = w.y
+                && (!y.is_finite() || !(-MAX_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&y))
+            {
+                return Err(ValidationError::InvalidWindowGeometry {
+                    reason: format!(
+                        "y coordinate {y} must be finite within -{MAX_WINDOW_COORD}..={MAX_WINDOW_COORD}"
+                    ),
+                });
+            }
         }
 
         let mut seen_page_ids = HashSet::with_capacity(self.pages.len());
@@ -670,6 +756,7 @@ mod tests {
             pages: vec![page],
             silence_hotkey: Some(HotkeyBinding::new("  Escape  ")),
             silence_local_hotkey: Some(HotkeyBinding::new("  Backspace  ")),
+            window: None,
         };
 
         cfg.normalize();
@@ -1155,5 +1242,77 @@ mod tests {
                 target: "audio.passthrough.volume".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn phase6_window_geometry_legacy_json_and_round_trip() {
+        let legacy = r#"{"schema_version": 1}"#;
+        let decoded: AppConfig = serde_json::from_str(legacy).expect("legacy without window");
+        assert_eq!(decoded.window, None);
+        assert_eq!(decoded.validate(), Ok(()));
+
+        let cfg = AppConfig {
+            window: Some(WindowGeometry {
+                x: Some(-800.0),
+                y: Some(120.0),
+                width: 1280.0,
+                height: 800.0,
+                maximized: true,
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let round_tripped: AppConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(round_tripped, cfg);
+        assert_eq!(round_tripped.validate(), Ok(()));
+    }
+
+    #[test]
+    fn phase6_window_geometry_normalize_and_validate() {
+        let mut cfg = AppConfig {
+            window: Some(WindowGeometry {
+                x: Some(-32000.0),
+                y: Some(f32::NAN),
+                width: 100.0,
+                height: 0.0,
+                maximized: false,
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            cfg.validate(),
+            Err(ValidationError::InvalidWindowGeometry { .. })
+        ));
+
+        cfg.normalize();
+        let w = cfg.window.as_ref().expect("window");
+        assert_eq!(w.x, None);
+        assert_eq!(w.y, None);
+        assert_eq!(w.width, MIN_WINDOW_WIDTH);
+        assert_eq!(w.height, DEFAULT_WINDOW_HEIGHT);
+        assert_eq!(cfg.validate(), Ok(()));
+
+        // Negative multi-monitor coordinates within bounds are preserved.
+        cfg.window = Some(WindowGeometry {
+            x: Some(-1200.0),
+            y: Some(-200.0),
+            width: f32::INFINITY,
+            height: 900.0,
+            maximized: true,
+        });
+        cfg.normalize();
+        let w = cfg.window.as_ref().expect("window");
+        assert_eq!(w.x, Some(-1200.0));
+        assert_eq!(w.y, Some(-200.0));
+        assert_eq!(w.width, DEFAULT_WINDOW_WIDTH);
+        assert_eq!(w.height, 900.0);
+        assert_eq!(cfg.validate(), Ok(()));
+
+        // Out-of-bounds y coordinate fails validation.
+        cfg.window.as_mut().unwrap().y = Some(MAX_WINDOW_COORD + 1.0);
+        assert!(matches!(
+            cfg.validate(),
+            Err(ValidationError::InvalidWindowGeometry { .. })
+        ));
     }
 }

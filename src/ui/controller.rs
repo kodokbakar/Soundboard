@@ -1,24 +1,42 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
 
 use crate::audio::{AudioCommand, AudioEngine, AudioEvent, OutputConfigRequest};
-use crate::config::{load_startup_config, save_to_path};
+use crate::config::{
+    RelocationReport, find_missing_audio_paths, load_from_path, load_startup_config,
+    relocate_missing_paths_in_folder, save_to_path,
+};
 use crate::hotkey::{
     HotkeyBackend, HotkeyRegistry, OsHotkeyBackend, install_windows_numpad_hook, parse_hotkey,
 };
 use crate::model::{
-    AppConfig, DEFAULT_VOLUME, HotkeyBinding, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM, Page,
-    SoundSlot, clamp_volume, resolve_page_grid,
+    AppConfig, DEFAULT_VOLUME, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, HotkeyBinding,
+    MAX_PAGE_GRID_DIM, MAX_WINDOW_COORD, MAX_WINDOW_DIM, MIN_PAGE_GRID_DIM, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, Page, SoundSlot, WindowGeometry, clamp_volume, resolve_page_grid,
 };
 
-use super::{HotkeyCaptureTarget, PageSettingsState, SearchMatch, SlotEditorState, SoundboardApp};
+use super::{
+    HotkeyCaptureTarget, PageSettingsState, PendingConfirmation, SearchMatch, SlotEditorState,
+    SoundboardApp,
+};
 
 const MAX_TRIGGER_CHAIN_DEPTH: usize = 16;
 
 impl SoundboardApp {
     pub fn from_startup() -> Self {
-        install_windows_numpad_hook();
         let (config, config_path, config_warning) = load_startup_config();
+        Self::from_loaded_startup(config, config_path, config_warning)
+    }
+
+    pub fn from_loaded_startup(
+        config: AppConfig,
+        config_path: Option<PathBuf>,
+        config_warning: Option<String>,
+    ) -> Self {
+        install_windows_numpad_hook();
         let audio = Some(AudioEngine::spawn(config.audio.clone()));
         let mut app = Self::with_parts(config, config_path, config_warning, audio);
         match OsHotkeyBackend::new() {
@@ -45,6 +63,7 @@ impl SoundboardApp {
             .as_ref()
             .map(|h| h.shortcut.clone())
             .unwrap_or_default();
+        let missing_audio_slots = find_missing_audio_paths(&config);
         let mut app = Self {
             config,
             config_path,
@@ -77,6 +96,13 @@ impl SoundboardApp {
             selected_search_index: 0,
             focus_search_requested: false,
             pending_key_origins_for_test: std::collections::VecDeque::new(),
+            pending_confirmation: None,
+            missing_audio_slots,
+            missing_files_modal_open: false,
+            missing_banner_dismissed: false,
+            relocation_status: None,
+            window_geometry_dirty: false,
+            last_window_geometry_change: None,
         };
         app.sync_hotkeys();
         app
@@ -350,6 +376,7 @@ impl SoundboardApp {
 
         self.persist_config();
         self.sync_hotkeys();
+        self.refresh_missing_paths();
     }
 
     pub fn derive_label_from_path(path: &Path) -> String {
@@ -382,6 +409,7 @@ impl SoundboardApp {
         }
 
         self.persist_config();
+        self.refresh_missing_paths();
     }
 
     pub fn open_page_settings(&mut self, page_idx: usize) {
@@ -576,6 +604,7 @@ impl SoundboardApp {
         }
         self.persist_config();
         self.sync_hotkeys();
+        self.refresh_missing_paths();
         Ok(())
     }
 
@@ -593,6 +622,13 @@ impl SoundboardApp {
             self.stop_slot(&slot_id);
         }
         self.config.pages[page_idx].slots.remove(slot_idx);
+        if self
+            .slot_editor
+            .as_ref()
+            .is_some_and(|se| se.page_index == page_idx && se.cell_index == cell_idx)
+        {
+            self.slot_editor = None;
+        }
         if matches!(
             self.capturing_hotkey,
             Some(HotkeyCaptureTarget::SlotGlobal | HotkeyCaptureTarget::SlotLocal)
@@ -602,6 +638,7 @@ impl SoundboardApp {
         self.clear_dangling_triggers(&[slot_id]);
         self.persist_config();
         self.sync_hotkeys();
+        self.refresh_missing_paths();
     }
 
     pub fn toggle_slot_loop(&mut self, page_idx: usize, cell_idx: u16) {
@@ -925,5 +962,335 @@ impl SoundboardApp {
         if let Some(audio) = &self.audio {
             let _ = audio.send(AudioCommand::RefreshDevices);
         }
+    }
+
+    pub fn refresh_missing_paths(&mut self) {
+        self.missing_audio_slots = find_missing_audio_paths(&self.config);
+    }
+
+    pub fn export_config_to_path(&mut self, path: &Path) -> Result<(), String> {
+        self.config.normalize();
+        save_to_path(path, &self.config).map_err(|err| {
+            let msg = format!("Failed to export config: {err}");
+            self.config_warning = Some(msg.clone());
+            msg
+        })
+    }
+
+    pub fn request_import_config(&mut self, path: PathBuf) -> Result<(), String> {
+        let imported = load_from_path(&path).map_err(|err| {
+            let msg = format!("Failed to import config: {err}");
+            self.config_warning = Some(msg.clone());
+            msg
+        })?;
+        let page_count = imported.pages.len();
+        let slot_count = imported.total_slots();
+        let missing_count = find_missing_audio_paths(&imported).len();
+        self.pending_confirmation = Some(PendingConfirmation::ImportConfig {
+            path,
+            config: Box::new(imported),
+            keep_current_audio: true,
+            page_count,
+            slot_count,
+            missing_count,
+        });
+        Ok(())
+    }
+
+    pub fn apply_imported_config(&mut self, mut imported: AppConfig, keep_current_audio: bool) {
+        self.silence_all();
+        self.playing_slots.clear();
+        self.paused_slots.clear();
+        self.page_settings = None;
+        self.slot_editor = None;
+        self.capturing_hotkey = None;
+        self.pending_confirmation = None;
+        self.search_query.clear();
+        self.selected_search_index = 0;
+
+        imported.window = self.config.window.clone();
+        if keep_current_audio {
+            imported.audio = self.config.audio.clone();
+        }
+
+        self.config = imported;
+        self.silence_hotkey_text = self
+            .config
+            .silence_hotkey
+            .as_ref()
+            .map(|h| h.shortcut.clone())
+            .unwrap_or_default();
+        self.silence_local_hotkey_text = self
+            .config
+            .silence_local_hotkey
+            .as_ref()
+            .map(|h| h.shortcut.clone())
+            .unwrap_or_default();
+        self.active_page_index = 0;
+
+        self.persist_config();
+        self.sync_hotkeys();
+
+        if !keep_current_audio {
+            self.active_output_device = self.config.audio.output_device.clone();
+            if let Some(audio) = &self.audio {
+                if let Err(err) = audio.send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
+                    primary: self.config.audio.output_device.clone(),
+                    extras: self.config.audio.extra_output_devices.clone(),
+                    buffer_frames: self.config.audio.output_buffer_frames,
+                })) {
+                    self.audio_error = Some(err);
+                }
+                if let Err(err) = audio.send(AudioCommand::SetMasterVolume {
+                    volume: self.config.audio.master_volume,
+                }) {
+                    self.audio_error = Some(err);
+                }
+                if let Err(err) = audio.send(AudioCommand::ConfigurePassthrough(
+                    self.config.audio.passthrough.clone(),
+                )) {
+                    self.passthrough_error = Some(err);
+                }
+                if let Err(err) = audio.send(AudioCommand::SetPassthroughMuted {
+                    muted: self.config.audio.passthrough.muted,
+                }) {
+                    self.passthrough_error = Some(err);
+                }
+                if let Err(err) = audio.send(AudioCommand::SetPassthroughVolume {
+                    volume: self.config.audio.passthrough.volume,
+                }) {
+                    self.passthrough_error = Some(err);
+                }
+            }
+        }
+
+        self.refresh_missing_paths();
+        self.missing_banner_dismissed = false;
+        self.relocation_status = None;
+        self.missing_files_modal_open = !self.missing_audio_slots.is_empty();
+    }
+
+    pub fn relocate_missing_in_folder(
+        &mut self,
+        folder: &Path,
+    ) -> Result<RelocationReport, String> {
+        let report = relocate_missing_paths_in_folder(&mut self.config, folder).map_err(|err| {
+            let msg = format!("Failed to scan folder: {err}");
+            self.relocation_status = Some(msg.clone());
+            msg
+        })?;
+        self.refresh_missing_paths();
+        if report.relocated_count > 0 {
+            self.persist_config();
+        }
+        let mut status = format!(
+            "Relocated {} file(s); {} still missing.",
+            report.relocated_count, report.still_missing_count
+        );
+        if !report.ambiguous_slots.is_empty() {
+            status.push_str(&format!(
+                " Ambiguous ({} skipped): {}.",
+                report.ambiguous_slots.len(),
+                report.ambiguous_slots.join(", ")
+            ));
+        }
+        self.relocation_status = Some(status);
+        Ok(report)
+    }
+
+    pub fn relink_slot_audio(&mut self, slot_id: &str, new_path: PathBuf) -> Result<(), String> {
+        let mut found = false;
+        for page in &mut self.config.pages {
+            if let Some(slot) = page.slots.iter_mut().find(|s| s.id == slot_id) {
+                slot.audio_path = Some(new_path);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(format!("Slot '{slot_id}' not found."));
+        }
+        self.refresh_missing_paths();
+        self.persist_config();
+        Ok(())
+    }
+
+    pub fn request_delete_page(&mut self, page_idx: usize) {
+        let Some(page) = self.config.pages.get(page_idx) else {
+            return;
+        };
+        self.pending_confirmation = Some(PendingConfirmation::DeletePage {
+            page_index: page_idx,
+            page_name: page.name.clone(),
+            slot_count: page.slots.len(),
+        });
+    }
+
+    pub fn request_clear_slot(&mut self, page_idx: usize, cell_idx: u16) {
+        let Some(page) = self.config.pages.get(page_idx) else {
+            return;
+        };
+        let grid = resolve_page_grid(page);
+        let Some(slot) = grid
+            .get(usize::from(cell_idx))
+            .copied()
+            .flatten()
+            .and_then(|idx| page.slots.get(idx))
+        else {
+            return;
+        };
+        self.pending_confirmation = Some(PendingConfirmation::ClearSlot {
+            page_index: page_idx,
+            cell_index: cell_idx,
+            slot_label: slot.label.clone(),
+        });
+    }
+
+    pub fn confirm_pending_action(&mut self) {
+        let Some(pending) = self.pending_confirmation.take() else {
+            return;
+        };
+        match pending {
+            PendingConfirmation::DeletePage { page_index, .. } => {
+                self.remove_page(page_index);
+            }
+            PendingConfirmation::ClearSlot {
+                page_index,
+                cell_index,
+                ..
+            } => {
+                self.clear_slot_at(page_index, cell_index);
+            }
+            PendingConfirmation::ImportConfig {
+                config,
+                keep_current_audio,
+                ..
+            } => {
+                self.apply_imported_config(*config, keep_current_audio);
+            }
+        }
+    }
+
+    pub fn cancel_pending_action(&mut self) {
+        self.pending_confirmation = None;
+    }
+
+    pub fn update_window_geometry_from_viewport(
+        &mut self,
+        inner_rect: Option<egui::Rect>,
+        outer_rect: Option<egui::Rect>,
+        maximized: bool,
+        minimized: bool,
+    ) {
+        if minimized {
+            return;
+        }
+        if let Some(outer) = outer_rect
+            && (outer.min.x <= -30000.0 || outer.min.y <= -30000.0)
+        {
+            return;
+        }
+
+        let prev = self.config.window.clone();
+        let next = if maximized {
+            match prev.clone() {
+                Some(mut existing) => {
+                    existing.maximized = true;
+                    existing
+                }
+                None => {
+                    let width = inner_rect
+                        .map(|r| r.width())
+                        .filter(|w| w.is_finite() && *w > 0.0)
+                        .map(|w| w.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIM))
+                        .unwrap_or(DEFAULT_WINDOW_WIDTH);
+                    let height = inner_rect
+                        .map(|r| r.height())
+                        .filter(|h| h.is_finite() && *h > 0.0)
+                        .map(|h| h.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIM))
+                        .unwrap_or(DEFAULT_WINDOW_HEIGHT);
+                    WindowGeometry {
+                        x: None,
+                        y: None,
+                        width,
+                        height,
+                        maximized: true,
+                    }
+                }
+            }
+        } else {
+            let Some(inner) = inner_rect else {
+                return;
+            };
+            if !inner.width().is_finite()
+                || !inner.height().is_finite()
+                || inner.width() <= 0.0
+                || inner.height() <= 0.0
+            {
+                return;
+            }
+            let width = inner.width().clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIM);
+            let height = inner.height().clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIM);
+            let (x, y) = match outer_rect {
+                Some(outer)
+                    if outer.min.x.is_finite()
+                        && outer.min.y.is_finite()
+                        && (-MAX_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&outer.min.x)
+                        && (-MAX_WINDOW_COORD..=MAX_WINDOW_COORD).contains(&outer.min.y) =>
+                {
+                    (Some(outer.min.x), Some(outer.min.y))
+                }
+                _ => prev.as_ref().map(|p| (p.x, p.y)).unwrap_or((None, None)),
+            };
+            WindowGeometry {
+                x,
+                y,
+                width,
+                height,
+                maximized: false,
+            }
+        };
+
+        let changed = match &prev {
+            None => true,
+            Some(p) => {
+                p.maximized != next.maximized
+                    || (p.width - next.width).abs() > 0.5
+                    || (p.height - next.height).abs() > 0.5
+                    || opt_coord_changed(p.x, next.x)
+                    || opt_coord_changed(p.y, next.y)
+            }
+        };
+
+        if changed {
+            self.config.window = Some(next);
+            self.window_geometry_dirty = true;
+            self.last_window_geometry_change = Some(Instant::now());
+        }
+    }
+
+    pub fn flush_window_geometry_if_needed(&mut self, force: bool) {
+        if !self.window_geometry_dirty {
+            return;
+        }
+        if !force {
+            let ready = self
+                .last_window_geometry_change
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(750));
+            if !ready {
+                return;
+            }
+        }
+        self.persist_config();
+        self.window_geometry_dirty = false;
+        self.last_window_geometry_change = None;
+    }
+}
+
+fn opt_coord_changed(a: Option<f32>, b: Option<f32>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => (x - y).abs() > 0.5,
+        _ => true,
     }
 }

@@ -15,9 +15,9 @@ use soundboard_kb::config::load_from_path;
 use soundboard_kb::hotkey::{HotkeyBackend, HotkeyRegisterError};
 use soundboard_kb::model::{
     AppConfig, AudioRoutingConfig, InputPassthroughConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM,
-    clamp_volume,
+    Page, SoundSlot, WindowGeometry, clamp_volume,
 };
-use soundboard_kb::ui::{HotkeyCaptureTarget, SoundboardApp};
+use soundboard_kb::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
 
 struct TempDirGuard {
     path: PathBuf,
@@ -1441,4 +1441,334 @@ fn headless_numpad_origin_queue_ordering_and_end_of_frame_clear() {
     );
     poll_until(&mut app, |a| a.playing_slots.contains(&s_d1));
     assert!(!app.playing_slots.contains(&s_np1));
+}
+
+#[test]
+fn phase6_export_import_keep_audio_and_missing_files_relocation() {
+    let dir = TempDirGuard::new("phase6-import-export");
+    let live_cfg_path = dir.path.join("live_config.json");
+    let export_path = dir.path.join("exported.json");
+    let import_path = dir.path.join("imported.json");
+    let audio_dir = dir.path.join("relocated_audio");
+    fs::create_dir_all(&audio_dir).unwrap();
+    let real_horn = audio_dir.join("horn.wav");
+    let real_bell = audio_dir.join("bell.wav");
+    fs::write(&real_horn, b"h").unwrap();
+    fs::write(&real_bell, b"b").unwrap();
+
+    let (backend, _controls) = MockBackend::new(vec!["Speakers", "Headphones"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(
+        AppConfig {
+            audio: AudioRoutingConfig {
+                output_device: Some("Speakers".to_string()),
+                master_volume: 0.75,
+                ..Default::default()
+            },
+            window: Some(WindowGeometry {
+                x: Some(100.0),
+                y: Some(100.0),
+                width: 1100.0,
+                height: 700.0,
+                maximized: false,
+            }),
+            ..Default::default()
+        },
+        Some(live_cfg_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Original"));
+    app.assign_audio_file_to_cell(p0, 0, real_horn.clone());
+    app.export_config_to_path(&export_path).expect("export");
+    let exported = load_from_path(&export_path).expect("load exported");
+    assert_eq!(exported.pages.len(), 1);
+    assert_eq!(exported.pages[0].name, "Original");
+
+    // Prepare an imported config with different audio routing, different window geometry,
+    // and two missing audio paths.
+    let mut imp_s1 = SoundSlot::new("imp-1", "Imported Horn");
+    imp_s1.audio_path = Some(PathBuf::from("/missing/machine/horn.wav"));
+    imp_s1.volume = 0.6;
+    imp_s1.looped = true;
+    let mut imp_s2 = SoundSlot::new("imp-2", "Imported Bell");
+    imp_s2.audio_path = Some(PathBuf::from("/missing/machine/other_bell.wav"));
+    let mut imp_page = Page::new("imp-p1", "Stream Deck");
+    imp_page.slots = vec![imp_s1, imp_s2];
+    let imp_cfg = AppConfig {
+        audio: AudioRoutingConfig {
+            output_device: Some("Headphones".to_string()),
+            master_volume: 0.4,
+            ..Default::default()
+        },
+        pages: vec![imp_page],
+        window: Some(WindowGeometry {
+            x: Some(10.0),
+            y: Some(10.0),
+            width: 800.0,
+            height: 600.0,
+            maximized: true,
+        }),
+        ..Default::default()
+    };
+    soundboard_kb::config::save_to_path(&import_path, &imp_cfg).unwrap();
+
+    // Invalid JSON path fails upfront without opening confirmation modal.
+    let bad_path = dir.path.join("does_not_exist.json");
+    assert!(app.request_import_config(bad_path).is_err());
+    assert!(app.pending_confirmation.is_none());
+
+    // Valid import opens confirmation with keep_current_audio = true by default.
+    app.request_import_config(import_path.clone())
+        .expect("request import");
+    assert!(matches!(
+        app.pending_confirmation,
+        Some(PendingConfirmation::ImportConfig {
+            keep_current_audio: true,
+            page_count: 1,
+            slot_count: 2,
+            missing_count: 2,
+            ..
+        })
+    ));
+
+    // Confirm with keep_current_audio = true: preserves Speakers + 0.75 + window geometry.
+    app.confirm_pending_action();
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages[0].name, "Stream Deck");
+    assert_eq!(app.config.audio.output_device.as_deref(), Some("Speakers"));
+    assert_eq!(app.config.audio.master_volume, 0.75);
+    assert_eq!(app.config.window.as_ref().unwrap().width, 1100.0);
+    assert!(app.missing_files_modal_open);
+    assert_eq!(app.missing_audio_slots.len(), 2);
+
+    // Batch relocate in audio_dir resolves horn.wav; other_bell.wav remains missing.
+    let report = app
+        .relocate_missing_in_folder(&audio_dir)
+        .expect("relocate");
+    assert_eq!(report.relocated_count, 1);
+    assert_eq!(report.still_missing_count, 1);
+    assert_eq!(app.missing_audio_slots.len(), 1);
+    assert_eq!(app.config.pages[0].slots[0].audio_path, Some(real_horn));
+
+    // Per-slot relink updates path and preserves existing metadata (volume, looped).
+    app.relink_slot_audio("imp-2", real_bell.clone())
+        .expect("relink");
+    assert!(app.missing_audio_slots.is_empty());
+    assert_eq!(app.config.pages[0].slots[1].audio_path, Some(real_bell));
+
+    // Now test import with keep_current_audio = false: applies imported audio routing.
+    app.request_import_config(import_path).expect("request 2");
+    if let Some(PendingConfirmation::ImportConfig {
+        keep_current_audio, ..
+    }) = &mut app.pending_confirmation
+    {
+        *keep_current_audio = false;
+    }
+    app.confirm_pending_action();
+    assert_eq!(
+        app.config.audio.output_device.as_deref(),
+        Some("Headphones")
+    );
+    assert_eq!(app.config.audio.master_volume, 0.4);
+    poll_until(&mut app, |a| {
+        a.active_output_device.as_deref() == Some("Headphones")
+    });
+}
+
+#[test]
+fn phase6_destructive_confirmations_and_modal_shortcut_blocking() {
+    let ctx = egui::Context::default();
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
+    app.config.pages[p0].slots[0].local_hotkey =
+        Some(soundboard_kb::model::HotkeyBinding::new("H"));
+    app.sync_hotkeys();
+
+    // Request clear slot -> cancel preserves slot.
+    app.open_slot_editor(p0, 0);
+    app.request_clear_slot(p0, 0);
+    assert!(matches!(
+        app.pending_confirmation,
+        Some(PendingConfirmation::ClearSlot { .. })
+    ));
+
+    // While confirmation modal is open, pressing local hotkey 'H' must NOT play the slot.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_press(egui::Key::H, egui::Modifiers::NONE),
+            egui::Event::Text("h".to_string()),
+        ],
+        egui::Modifiers::NONE,
+    );
+    assert!(controls.lock().unwrap().players.is_empty());
+
+    app.cancel_pending_action();
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages[p0].slots.len(), 1);
+
+    // Confirm clear slot -> removes slot and closes matching slot_editor.
+    app.request_clear_slot(p0, 0);
+    app.confirm_pending_action();
+    assert!(app.config.pages[p0].slots.is_empty());
+    assert!(app.slot_editor.is_none());
+
+    // Request delete page -> cancel preserves page; confirm deletes page.
+    app.request_delete_page(p0);
+    assert!(matches!(
+        app.pending_confirmation,
+        Some(PendingConfirmation::DeletePage { .. })
+    ));
+    app.cancel_pending_action();
+    assert_eq!(app.config.pages.len(), 1);
+
+    app.request_delete_page(p0);
+    app.confirm_pending_action();
+    assert!(app.config.pages.is_empty());
+
+    // While missing_files_modal_open is true, local hotkeys and Ctrl+F are blocked.
+    let p1 = app.add_page(Some("Second"));
+    app.assign_audio_file_to_cell(p1, 0, PathBuf::from("missing.wav"));
+    app.config.pages[p1].slots[0].local_hotkey =
+        Some(soundboard_kb::model::HotkeyBinding::new("J"));
+    app.sync_hotkeys();
+    app.missing_files_modal_open = true;
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_press(egui::Key::J, egui::Modifiers::NONE),
+            egui::Event::Text("j".to_string()),
+            key_press(egui::Key::F, egui::Modifiers::CTRL),
+        ],
+        egui::Modifiers::CTRL,
+    );
+    assert!(controls.lock().unwrap().players.is_empty());
+    assert!(app.search_query.is_empty());
+}
+
+#[test]
+fn phase6_import_errors_cancel_relink_metadata_and_ctrl_f_blocking() {
+    let ctx = egui::Context::default();
+    let dir = TempDirGuard::new("phase6-edge-extra");
+    let live_cfg_path = dir.path.join("live_config.json");
+    let corrupt_path = dir.path.join("corrupt.json");
+    let invalid_geom_path = dir.path.join("invalid_geom.json");
+    let valid_import_path = dir.path.join("valid_import.json");
+    let real_bell = dir.path.join("bell.wav");
+    fs::write(&real_bell, b"b").unwrap();
+
+    fs::write(&corrupt_path, "{not valid json").unwrap();
+    fs::write(
+        &invalid_geom_path,
+        r#"{"schema_version":1,"window":{"height":600.0},"pages":[]}"#,
+    )
+    .unwrap();
+
+    let (backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(
+        AppConfig {
+            audio: AudioRoutingConfig {
+                output_device: Some("Speakers".to_string()),
+                master_volume: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Some(live_cfg_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("KeepMe"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("/missing/bell.wav"));
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+    {
+        let slot = &mut app.config.pages[p0].slots[0];
+        slot.label = "Custom Bell".to_string();
+        slot.color = Some([255, 85, 0, 255]);
+        slot.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("F8"));
+        slot.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("B"));
+        slot.looped = true;
+        slot.volume = 0.45;
+        slot.trigger_slot_id = Some("other-slot".to_string());
+    }
+    app.sync_hotkeys();
+
+    // 1. Corrupted JSON import fails, sets config_warning, leaves config/hotkeys/audio intact.
+    assert!(app.request_import_config(corrupt_path).is_err());
+    assert!(app.config_warning.is_some());
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages[0].name, "KeepMe");
+    assert_eq!(app.config.audio.master_volume, 0.8);
+
+    // 2. Invalid WindowGeometry import fails, sets config_warning, leaves config intact.
+    app.config_warning = None;
+    assert!(app.request_import_config(invalid_geom_path).is_err());
+    assert!(app.config_warning.is_some());
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages[0].name, "KeepMe");
+
+    // 3. Valid import -> Ctrl+F blocked while pending_confirmation is open -> cancel aborts cleanly.
+    let imp_cfg = AppConfig {
+        pages: vec![Page::new("imp-p", "ImportedPage")],
+        ..Default::default()
+    };
+    soundboard_kb::config::save_to_path(&valid_import_path, &imp_cfg).unwrap();
+    app.request_import_config(valid_import_path)
+        .expect("valid import request");
+    assert!(app.pending_confirmation.is_some());
+
+    let search_id = egui::Id::unique("quick_search_input");
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::F, egui::Modifiers::CTRL)],
+        egui::Modifiers::CTRL,
+    );
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    app.cancel_pending_action();
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages.len(), 1);
+    assert_eq!(app.config.pages[0].name, "KeepMe");
+
+    // 4. relink_slot_audio preserves metadata, persists to disk, and errors on unknown slot_id.
+    assert!(
+        app.relink_slot_audio("unknown-slot", real_bell.clone())
+            .is_err()
+    );
+    app.relink_slot_audio(&slot_id, real_bell.clone())
+        .expect("relink existing slot");
+    assert!(app.missing_audio_slots.is_empty());
+
+    let slot = &app.config.pages[0].slots[0];
+    assert_eq!(slot.audio_path, Some(real_bell.clone()));
+    assert_eq!(slot.label, "Custom Bell");
+    assert_eq!(slot.color, Some([255, 85, 0, 255]));
+    assert_eq!(
+        slot.hotkey,
+        Some(soundboard_kb::model::HotkeyBinding::new("F8"))
+    );
+    assert_eq!(
+        slot.local_hotkey,
+        Some(soundboard_kb::model::HotkeyBinding::new("B"))
+    );
+    assert!(slot.looped);
+    assert!((slot.volume - 0.45).abs() < 1e-6);
+    assert_eq!(slot.trigger_slot_id.as_deref(), Some("other-slot"));
+
+    let persisted = load_from_path(&live_cfg_path).expect("persisted config");
+    assert_eq!(persisted.pages[0].slots[0].audio_path, Some(real_bell));
 }

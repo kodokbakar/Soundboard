@@ -1,8 +1,8 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::{AppConfig, ValidationError};
@@ -182,6 +182,217 @@ pub fn save_to_path(path: &Path, config: &AppConfig) -> Result<(), ConfigError> 
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingAudioSlot {
+    pub page_index: usize,
+    pub page_name: String,
+    pub slot_index: usize,
+    pub slot_id: String,
+    pub slot_label: String,
+    pub original_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelocationReport {
+    pub relocated_count: usize,
+    pub still_missing_count: usize,
+    pub ambiguous_slots: Vec<String>,
+}
+
+pub fn find_missing_audio_paths(config: &AppConfig) -> Vec<MissingAudioSlot> {
+    let mut missing = Vec::new();
+    for (page_index, page) in config.pages.iter().enumerate() {
+        for (slot_index, slot) in page.slots.iter().enumerate() {
+            if let Some(path) = &slot.audio_path
+                && !path.is_file()
+            {
+                missing.push(MissingAudioSlot {
+                    page_index,
+                    page_name: page.name.clone(),
+                    slot_index,
+                    slot_id: slot.id.clone(),
+                    slot_label: slot.label.clone(),
+                    original_path: path.clone(),
+                });
+            }
+        }
+    }
+    missing
+}
+
+fn normal_components(path: &Path) -> Vec<&OsStr> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+fn suffix_matches(a: &[&OsStr], b: &[&OsStr], k: usize, case_insensitive: bool) -> bool {
+    if a.len() < k || b.len() < k {
+        return false;
+    }
+    let a_tail = &a[a.len() - k..];
+    let b_tail = &b[b.len() - k..];
+    if !case_insensitive {
+        a_tail == b_tail
+    } else {
+        a_tail
+            .iter()
+            .zip(b_tail.iter())
+            .all(|(x, y)| x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())
+    }
+}
+
+fn collect_regular_files_in_dir(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    max_files: usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > max_depth || out.len() >= max_files {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= max_files {
+            break;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_file() {
+            out.push(path);
+        } else if ft.is_dir() && depth < max_depth {
+            collect_regular_files_in_dir(&path, depth + 1, max_depth, max_files, out);
+        }
+    }
+}
+
+pub fn relocate_missing_paths_in_folder(
+    config: &mut AppConfig,
+    root: &Path,
+) -> Result<RelocationReport, ConfigError> {
+    const MAX_DEPTH: usize = 16;
+    const MAX_FILES: usize = 50_000;
+
+    // Validate root is an accessible directory before scanning.
+    let _ = fs::read_dir(root).map_err(|source| ConfigError::Io {
+        path: root.to_path_buf(),
+        source,
+    })?;
+
+    let mut candidates = Vec::new();
+    collect_regular_files_in_dir(root, 0, MAX_DEPTH, MAX_FILES, &mut candidates);
+    let candidate_comps: Vec<Vec<&OsStr>> =
+        candidates.iter().map(|p| normal_components(p)).collect();
+
+    let mut relocated_count = 0usize;
+    let mut ambiguous_slots = Vec::new();
+
+    for page in &mut config.pages {
+        for slot in &mut page.slots {
+            let Some(orig) = &slot.audio_path else {
+                continue;
+            };
+            if orig.is_file() {
+                continue;
+            }
+
+            let orig_comps = normal_components(orig);
+            if orig_comps.is_empty() {
+                continue;
+            }
+
+            let mut resolved: Option<PathBuf> = None;
+            let mut is_ambiguous = false;
+
+            // Pass 1: trailing multi-component suffix match (k >= 2, longest first).
+            let max_k = orig_comps.len();
+            if max_k >= 2 {
+                for k in (2..=max_k).rev() {
+                    let exact: Vec<usize> = candidate_comps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, cc)| suffix_matches(&orig_comps, cc, k, false))
+                        .map(|(i, _)| i)
+                        .collect();
+                    if exact.len() == 1 {
+                        resolved = Some(candidates[exact[0]].clone());
+                        break;
+                    } else if exact.len() > 1 {
+                        is_ambiguous = true;
+                        break;
+                    }
+
+                    let ci: Vec<usize> = candidate_comps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, cc)| suffix_matches(&orig_comps, cc, k, true))
+                        .map(|(i, _)| i)
+                        .collect();
+                    if ci.len() == 1 {
+                        resolved = Some(candidates[ci[0]].clone());
+                        break;
+                    } else if ci.len() > 1 {
+                        is_ambiguous = true;
+                        break;
+                    }
+                }
+            }
+
+            // Pass 2: unique file_name() fallback.
+            if resolved.is_none() && !is_ambiguous {
+                let exact: Vec<usize> = candidate_comps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, cc)| suffix_matches(&orig_comps, cc, 1, false))
+                    .map(|(i, _)| i)
+                    .collect();
+                if exact.len() == 1 {
+                    resolved = Some(candidates[exact[0]].clone());
+                } else if exact.len() > 1 {
+                    is_ambiguous = true;
+                } else {
+                    let ci: Vec<usize> = candidate_comps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, cc)| suffix_matches(&orig_comps, cc, 1, true))
+                        .map(|(i, _)| i)
+                        .collect();
+                    if ci.len() == 1 {
+                        resolved = Some(candidates[ci[0]].clone());
+                    } else if ci.len() > 1 {
+                        is_ambiguous = true;
+                    }
+                }
+            }
+
+            if let Some(new_path) = resolved {
+                slot.audio_path = Some(new_path);
+                relocated_count += 1;
+            } else if is_ambiguous {
+                ambiguous_slots.push(slot.id.clone());
+            }
+        }
+    }
+
+    let still_missing_count = find_missing_audio_paths(config).len();
+    Ok(RelocationReport {
+        relocated_count,
+        still_missing_count,
+        ambiguous_slots,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +558,7 @@ mod tests {
             pages: vec![page],
             silence_hotkey: Some(HotkeyBinding::new("Escape")),
             silence_local_hotkey: Some(HotkeyBinding::new("Backspace")),
+            window: None,
         };
 
         save_to_path(&path, &cfg).expect("save should succeed");
@@ -389,5 +601,101 @@ mod tests {
             )) if target == "pages[0].slots[0].audio_path"
         ));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn find_missing_audio_paths_ignores_none_and_existing_files() {
+        let dir = TempDirGuard::new("missing-paths");
+        let existing = dir.path.join("horn.wav");
+        fs::write(&existing, b"RIFF").unwrap();
+        let missing = dir.path.join("missing.wav");
+
+        let mut s_ok = SoundSlot::new("s-ok", "Horn");
+        s_ok.audio_path = Some(existing);
+
+        let mut s_none = SoundSlot::new("s-none", "Empty");
+        s_none.audio_path = None;
+
+        let mut s_missing = SoundSlot::new("s-missing", "Missing");
+        s_missing.audio_path = Some(missing.clone());
+
+        let mut page = Page::new("p1", "Main");
+        page.slots = vec![s_ok, s_none, s_missing];
+        let cfg = AppConfig {
+            pages: vec![page],
+            ..Default::default()
+        };
+
+        let found = find_missing_audio_paths(&cfg);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].slot_id, "s-missing");
+        assert_eq!(found[0].page_index, 0);
+        assert_eq!(found[0].slot_index, 2);
+        assert_eq!(found[0].original_path, missing);
+    }
+
+    #[test]
+    fn relocate_missing_paths_disambiguates_suffix_and_preserves_ambiguous() {
+        let dir = TempDirGuard::new("relocate");
+        let sub_a = dir.path.join("pack_a");
+        let sub_b = dir.path.join("pack_b");
+        fs::create_dir_all(&sub_a).unwrap();
+        fs::create_dir_all(&sub_b).unwrap();
+
+        let a_kick = sub_a.join("kick.wav");
+        let b_kick = sub_b.join("kick.wav");
+        let a_snare = sub_a.join("snare.wav");
+        let b_snare = sub_b.join("snare.wav");
+        let unique_horn = sub_b.join("airhorn.wav");
+        fs::write(&a_kick, b"a").unwrap();
+        fs::write(&b_kick, b"b").unwrap();
+        fs::write(&a_snare, b"a").unwrap();
+        fs::write(&b_snare, b"b").unwrap();
+        fs::write(&unique_horn, b"h").unwrap();
+
+        // Suffix disambiguates pack_b/kick.wav even though pack_a/kick.wav also exists.
+        let mut s_suffix = SoundSlot::new("s1", "Kick B");
+        s_suffix.audio_path = Some(PathBuf::from("/old/root/pack_b/kick.wav"));
+
+        // Unique filename match without matching parent folder.
+        let mut s_unique = SoundSlot::new("s2", "Horn");
+        s_unique.audio_path = Some(PathBuf::from("/completely/different/airhorn.wav"));
+
+        // Ambiguous filename match (snare.wav exists in both pack_a and pack_b, neither parent matches).
+        let orig_ambig = PathBuf::from("/unrelated/snare.wav");
+        let mut s_ambig = SoundSlot::new("s3", "Snare");
+        s_ambig.audio_path = Some(orig_ambig.clone());
+
+        // Completely missing file.
+        let orig_gone = PathBuf::from("/unrelated/never_existed.wav");
+        let mut s_gone = SoundSlot::new("s4", "Gone");
+        s_gone.audio_path = Some(orig_gone.clone());
+
+        let mut page = Page::new("p1", "Main");
+        page.slots = vec![s_suffix, s_unique, s_ambig, s_gone];
+        let mut cfg = AppConfig {
+            pages: vec![page],
+            ..Default::default()
+        };
+
+        let report = relocate_missing_paths_in_folder(&mut cfg, &dir.path).expect("relocate");
+        assert_eq!(report.relocated_count, 2);
+        assert_eq!(report.still_missing_count, 2);
+        assert_eq!(report.ambiguous_slots, vec!["s3".to_string()]);
+        assert_eq!(cfg.pages[0].slots[0].audio_path, Some(b_kick));
+        assert_eq!(cfg.pages[0].slots[1].audio_path, Some(unique_horn));
+        assert_eq!(cfg.pages[0].slots[2].audio_path, Some(orig_ambig));
+        assert_eq!(cfg.pages[0].slots[3].audio_path, Some(orig_gone));
+    }
+
+    #[test]
+    fn relocate_missing_paths_rejects_invalid_root_folder() {
+        let dir = TempDirGuard::new("invalid-root");
+        let missing_dir = dir.path.join("does-not-exist");
+        let mut cfg = AppConfig::default();
+
+        let err = relocate_missing_paths_in_folder(&mut cfg, &missing_dir)
+            .expect_err("non-existent folder should fail");
+        assert!(matches!(err, ConfigError::Io { .. }));
     }
 }
