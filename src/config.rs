@@ -342,6 +342,7 @@ mod tests {
             audio: AudioRoutingConfig {
                 output_device: Some("Headphones".to_string()),
                 master_volume: 0.9,
+                ..Default::default()
             },
             pages: vec![page],
             silence_hotkey: Some(HotkeyBinding::new("Escape")),

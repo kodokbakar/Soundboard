@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use eframe::egui;
 
-use crate::audio::{AudioCommand, AudioEngine, AudioEvent};
+use crate::audio::{AudioCommand, AudioEngine, AudioEvent, OutputConfigRequest};
 use crate::config::{load_startup_config, save_to_path};
 use crate::hotkey::{
     HotkeyAction, HotkeyBackend, HotkeyRegistry, OsHotkeyBackend, format_hotkey_from_egui,
     format_hotkey_from_text, parse_hotkey,
 };
 use crate::model::{
-    AppConfig, DEFAULT_VOLUME, HotkeyBinding, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM, Page,
-    SoundSlot, clamp_volume, resolve_page_grid,
+    AppConfig, DEFAULT_VOLUME, HotkeyBinding, INPUT_BUFFER_PRESETS, MAX_PAGE_GRID_DIM,
+    MIN_PAGE_GRID_DIM, OUTPUT_BUFFER_PRESETS, Page, SoundSlot, clamp_volume, resolve_page_grid,
 };
 
 const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "ogg", "flac", "m4a", "aac", "opus"];
@@ -69,11 +69,20 @@ pub struct SoundboardApp {
     pub config_warning: Option<String>,
     pub audio: Option<AudioEngine>,
     pub available_devices: Vec<String>,
+    pub available_input_devices: Vec<String>,
     pub active_output_device: Option<String>,
+    pub active_output_devices: Vec<String>,
     pub devices_loaded: bool,
     pub playing_slots: HashSet<String>,
     pub paused_slots: HashSet<String>,
+    pub audio_warning: Option<String>,
     pub audio_error: Option<String>,
+    pub passthrough_active: bool,
+    pub passthrough_active_input: Option<String>,
+    pub passthrough_active_outputs: Vec<String>,
+    pub passthrough_warning: Option<String>,
+    pub passthrough_error: Option<String>,
+    pub routing_window_open: bool,
     pub active_page_index: usize,
     pub page_settings: Option<PageSettingsState>,
     pub slot_editor: Option<SlotEditorState>,
@@ -96,10 +105,7 @@ impl Default for SoundboardApp {
 impl SoundboardApp {
     pub fn from_startup() -> Self {
         let (config, config_path, config_warning) = load_startup_config();
-        let audio = Some(AudioEngine::spawn(
-            config.audio.output_device.clone(),
-            config.audio.master_volume,
-        ));
+        let audio = Some(AudioEngine::spawn(config.audio.clone()));
         let mut app = Self::with_parts(config, config_path, config_warning, audio);
         match OsHotkeyBackend::new() {
             Ok(backend) => app.set_hotkey_backend(Box::new(backend)),
@@ -131,11 +137,20 @@ impl SoundboardApp {
             config_warning,
             audio,
             available_devices: Vec::new(),
+            available_input_devices: Vec::new(),
             active_output_device,
+            active_output_devices: Vec::new(),
             devices_loaded: false,
             playing_slots: HashSet::new(),
             paused_slots: HashSet::new(),
+            audio_warning: None,
             audio_error: None,
+            passthrough_active: false,
+            passthrough_active_input: None,
+            passthrough_active_outputs: Vec::new(),
+            passthrough_warning: None,
+            passthrough_error: None,
+            routing_window_open: false,
             active_page_index: 0,
             page_settings: None,
             slot_editor: None,
@@ -208,20 +223,48 @@ impl SoundboardApp {
             match event {
                 AudioEvent::DevicesUpdated {
                     devices,
+                    input_devices,
                     active_device,
+                    active_devices,
                 } => {
                     self.available_devices = devices;
+                    self.available_input_devices = input_devices;
                     self.active_output_device = active_device;
+                    self.active_output_devices = active_devices;
                     self.devices_loaded = true;
                 }
                 AudioEvent::OutputDeviceChanged {
                     active,
+                    active_devices,
+                    warnings,
                     fallback_reason,
                     ..
                 } => {
                     self.active_output_device = active;
-                    self.audio_error = fallback_reason;
+                    self.active_output_devices = active_devices;
+                    self.audio_warning = if !warnings.is_empty() {
+                        Some(warnings.join(" | "))
+                    } else {
+                        fallback_reason
+                    };
                     self.devices_loaded = true;
+                }
+                AudioEvent::PassthroughStatusChanged {
+                    active,
+                    active_input_device,
+                    active_output_devices,
+                    warnings,
+                    error,
+                } => {
+                    self.passthrough_active = active;
+                    self.passthrough_active_input = active_input_device;
+                    self.passthrough_active_outputs = active_output_devices;
+                    self.passthrough_warning = if warnings.is_empty() {
+                        None
+                    } else {
+                        Some(warnings.join(" | "))
+                    };
+                    self.passthrough_error = error;
                 }
                 AudioEvent::PlaybackStarted { slot_id, .. } => {
                     self.paused_slots.remove(&slot_id);
@@ -838,13 +881,116 @@ impl SoundboardApp {
     }
 
     pub fn select_output_device(&mut self, device_name: Option<String>) {
-        self.config.audio.output_device = device_name.clone();
+        let extras = self.config.audio.extra_output_devices.clone();
+        let buffer_frames = self.config.audio.output_buffer_frames;
+        self.set_output_routing(device_name, extras, buffer_frames);
+    }
+
+    pub fn set_output_routing(
+        &mut self,
+        primary: Option<String>,
+        extras: Vec<String>,
+        buffer_frames: Option<u32>,
+    ) {
+        self.config.audio.output_device = primary;
+        self.config.audio.extra_output_devices = extras;
+        self.config.audio.output_buffer_frames = buffer_frames;
+        self.persist_config();
+
         if let Some(audio) = &self.audio
-            && let Err(err) = audio.send(AudioCommand::SelectOutputDevice { device_name })
+            && let Err(err) = audio.send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
+                primary: self.config.audio.output_device.clone(),
+                extras: self.config.audio.extra_output_devices.clone(),
+                buffer_frames: self.config.audio.output_buffer_frames,
+            }))
         {
             self.audio_error = Some(err);
         }
+    }
+
+    pub fn toggle_extra_output_device(&mut self, device_name: &str) {
+        let trimmed = device_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut extras = self.config.audio.extra_output_devices.clone();
+        if let Some(pos) = extras.iter().position(|d| d == trimmed) {
+            extras.remove(pos);
+        } else {
+            extras.push(trimmed.to_string());
+        }
+        let primary = self.config.audio.output_device.clone();
+        let buffer_frames = self.config.audio.output_buffer_frames;
+        self.set_output_routing(primary, extras, buffer_frames);
+    }
+
+    pub fn set_output_buffer_frames(&mut self, buffer_frames: Option<u32>) {
+        let primary = self.config.audio.output_device.clone();
+        let extras = self.config.audio.extra_output_devices.clone();
+        self.set_output_routing(primary, extras, buffer_frames);
+    }
+
+    fn send_passthrough_config(&mut self) {
         self.persist_config();
+        if let Some(audio) = &self.audio
+            && let Err(err) = audio.send(AudioCommand::ConfigurePassthrough(
+                self.config.audio.passthrough.clone(),
+            ))
+        {
+            self.passthrough_error = Some(err);
+        }
+    }
+
+    pub fn set_passthrough_enabled(&mut self, enabled: bool) {
+        self.config.audio.passthrough.enabled = enabled;
+        self.send_passthrough_config();
+    }
+
+    pub fn set_passthrough_muted(&mut self, muted: bool) {
+        self.config.audio.passthrough.muted = muted;
+        self.persist_config();
+        if let Some(audio) = &self.audio
+            && let Err(err) = audio.send(AudioCommand::SetPassthroughMuted { muted })
+        {
+            self.passthrough_error = Some(err);
+        }
+    }
+
+    pub fn set_passthrough_input_device(&mut self, device_name: Option<String>) {
+        self.config.audio.passthrough.input_device = device_name;
+        self.send_passthrough_config();
+    }
+
+    pub fn toggle_passthrough_output_device(&mut self, device_name: &str) {
+        let trimmed = device_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let outputs = &mut self.config.audio.passthrough.output_devices;
+        if let Some(pos) = outputs.iter().position(|d| d == trimmed) {
+            outputs.remove(pos);
+        } else {
+            outputs.push(trimmed.to_string());
+        }
+        self.send_passthrough_config();
+    }
+
+    pub fn set_passthrough_buffer_frames(&mut self, buffer_frames: Option<u32>) {
+        self.config.audio.passthrough.buffer_frames = buffer_frames;
+        self.send_passthrough_config();
+    }
+
+    pub fn set_passthrough_volume(&mut self, volume: f32, persist: bool) {
+        let clamped = clamp_volume(volume);
+        self.config.audio.passthrough.volume = clamped;
+        if let Some(audio) = &self.audio
+            && let Err(err) = audio.send(AudioCommand::SetPassthroughVolume { volume: clamped })
+        {
+            self.passthrough_error = Some(err);
+        }
+        if persist {
+            self.persist_config();
+        }
     }
 
     pub fn set_master_volume(&mut self, volume: f32, persist: bool) {
@@ -908,6 +1054,27 @@ impl SoundboardApp {
 
                 if ui.button("Refresh").clicked() {
                     self.refresh_devices();
+                }
+
+                let extra_count = self.config.audio.extra_output_devices.len();
+                let routing_label = if extra_count > 0 {
+                    format!("Routing (+{extra_count})")
+                } else {
+                    "Routing".to_string()
+                };
+                if ui
+                    .selectable_label(self.routing_window_open, routing_label)
+                    .clicked()
+                {
+                    self.routing_window_open = !self.routing_window_open;
+                }
+
+                if self.config.audio.passthrough.enabled {
+                    let muted = self.config.audio.passthrough.muted;
+                    let mic_label = if muted { "Mic: Muted" } else { "Mic: Live" };
+                    if ui.selectable_label(!muted, mic_label).clicked() {
+                        self.set_passthrough_muted(!muted);
+                    }
                 }
 
                 ui.separator();
@@ -1047,6 +1214,33 @@ impl SoundboardApp {
                     ui.colored_label(egui::Color32::YELLOW, warnings.join(" | "));
                     if ui.small_button("Dismiss").clicked() {
                         self.hotkey_warnings.clear();
+                    }
+                });
+            }
+
+            if let Some(warning) = self.audio_warning.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::YELLOW, warning);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.audio_warning = None;
+                    }
+                });
+            }
+
+            if let Some(warning) = self.passthrough_warning.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::YELLOW, warning);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.passthrough_warning = None;
+                    }
+                });
+            }
+
+            if let Some(err) = self.passthrough_error.clone() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    if ui.small_button("Dismiss").clicked() {
+                        self.passthrough_error = None;
                     }
                 });
             }
@@ -1595,6 +1789,235 @@ impl SoundboardApp {
         }
     }
 
+    fn render_routing_window(&mut self, ctx: &egui::Context) {
+        if !self.routing_window_open {
+            return;
+        }
+
+        let mut open = self.routing_window_open;
+        let mut next_primary = self.config.audio.output_device.clone();
+        let mut toggle_extra: Option<String> = None;
+        let mut next_output_buf = self.config.audio.output_buffer_frames;
+        let mut next_pt_enabled = self.config.audio.passthrough.enabled;
+        let mut next_pt_muted = self.config.audio.passthrough.muted;
+        let mut next_pt_input = self.config.audio.passthrough.input_device.clone();
+        let mut toggle_pt_output: Option<String> = None;
+        let mut next_pt_buf = self.config.audio.passthrough.buffer_frames;
+        let mut next_pt_vol = self.config.audio.passthrough.volume;
+        let mut pt_vol_commit = false;
+        let mut pt_vol_changed = false;
+
+        egui::Window::new("Audio Routing & Passthrough")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.heading("Multi-Output Playback");
+                ui.horizontal(|ui| {
+                    ui.label("Primary Output:");
+                    let primary_label = next_primary
+                        .as_deref()
+                        .or(self.active_output_device.as_deref())
+                        .unwrap_or("System Default");
+                    egui::ComboBox::from_id_salt("routing_primary_output")
+                        .selected_text(primary_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut next_primary, None, "System Default");
+                            for dev in &self.available_devices {
+                                ui.selectable_value(&mut next_primary, Some(dev.clone()), dev);
+                            }
+                        });
+                });
+
+                ui.label("Additional Outputs:");
+                let primary_resolved = self
+                    .config
+                    .audio
+                    .output_device
+                    .as_deref()
+                    .or(self.active_output_device.as_deref());
+                let other_outputs: Vec<String> = self
+                    .available_devices
+                    .iter()
+                    .filter(|d| primary_resolved != Some(d.as_str()))
+                    .cloned()
+                    .collect();
+                if other_outputs.is_empty() {
+                    ui.small("No additional output devices detected.");
+                } else {
+                    for dev in &other_outputs {
+                        let mut checked = self
+                            .config
+                            .audio
+                            .extra_output_devices
+                            .iter()
+                            .any(|d| d == dev);
+                        if ui.checkbox(&mut checked, dev).changed() {
+                            toggle_extra = Some(dev.clone());
+                        }
+                    }
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Output Buffer Size:");
+                    let buf_label = next_output_buf
+                        .map(|f| format!("{f} frames"))
+                        .unwrap_or_else(|| "Auto (Default)".to_string());
+                    egui::ComboBox::from_id_salt("routing_output_buffer")
+                        .selected_text(buf_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut next_output_buf, None, "Auto (Default)");
+                            for &frames in OUTPUT_BUFFER_PRESETS {
+                                ui.selectable_value(
+                                    &mut next_output_buf,
+                                    Some(frames),
+                                    format!("{frames} frames"),
+                                );
+                            }
+                        });
+                });
+                ui.small("Note: Multiple OS output streams run on independent hardware clocks and may drift slightly.");
+
+                ui.separator();
+                ui.heading("Mic Input Passthrough");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut next_pt_enabled, "Enable Passthrough");
+                    ui.checkbox(&mut next_pt_muted, "Mute Mic");
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label("Input Device:");
+                    let in_label = next_pt_input
+                        .as_deref()
+                        .or(self.passthrough_active_input.as_deref())
+                        .unwrap_or("System Default");
+                    egui::ComboBox::from_id_salt("routing_pt_input")
+                        .selected_text(in_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut next_pt_input, None, "System Default");
+                            for dev in &self.available_input_devices {
+                                ui.selectable_value(&mut next_pt_input, Some(dev.clone()), dev);
+                            }
+                        });
+                });
+
+                ui.label("Target Output Devices:");
+                ui.small("When none selected, follows Soundboard outputs.");
+                for dev in &self.available_devices {
+                    let mut checked = self
+                        .config
+                        .audio
+                        .passthrough
+                        .output_devices
+                        .iter()
+                        .any(|d| d == dev);
+                    if ui.checkbox(&mut checked, dev).changed() {
+                        toggle_pt_output = Some(dev.clone());
+                    }
+                }
+
+                let routing_to_primary = next_pt_enabled
+                    && !next_pt_muted
+                    && (self.config.audio.passthrough.output_devices.is_empty()
+                        || primary_resolved.is_some_and(|p| {
+                            self.config
+                                .audio
+                                .passthrough
+                                .output_devices
+                                .iter()
+                                .any(|d| d == p)
+                        }));
+                if routing_to_primary {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        "Caution: Routing live mic to your primary speakers can cause audio feedback.",
+                    );
+                }
+
+                ui.horizontal(|ui| {
+                    ui.label("Input Buffer Size:");
+                    let buf_label = next_pt_buf
+                        .map(|f| format!("{f} frames"))
+                        .unwrap_or_else(|| "Auto (Default)".to_string());
+                    egui::ComboBox::from_id_salt("routing_pt_buffer")
+                        .selected_text(buf_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut next_pt_buf, None, "Auto (Default)");
+                            for &frames in INPUT_BUFFER_PRESETS {
+                                ui.selectable_value(
+                                    &mut next_pt_buf,
+                                    Some(frames),
+                                    format!("{frames} frames"),
+                                );
+                            }
+                        });
+                });
+
+                let vol_resp = ui.add(
+                    egui::Slider::new(&mut next_pt_vol, 0.0..=1.0)
+                        .text("Passthrough Volume")
+                        .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                );
+                if vol_resp.drag_stopped() || (vol_resp.changed() && !vol_resp.dragged()) {
+                    pt_vol_commit = true;
+                } else if vol_resp.changed() {
+                    pt_vol_changed = true;
+                }
+
+                ui.separator();
+                let status = if self.passthrough_active {
+                    "Active"
+                } else {
+                    "Inactive"
+                };
+                let in_str = self
+                    .passthrough_active_input
+                    .as_deref()
+                    .unwrap_or("None");
+                let out_str = if self.passthrough_active_outputs.is_empty() {
+                    "None".to_string()
+                } else {
+                    self.passthrough_active_outputs.join(", ")
+                };
+                ui.small(format!(
+                    "Passthrough Status: {status} | Input: {in_str} | Outputs: {out_str}"
+                ));
+            });
+
+        self.routing_window_open = open;
+
+        if next_primary != self.config.audio.output_device {
+            self.select_output_device(next_primary);
+        }
+        if let Some(dev) = toggle_extra {
+            self.toggle_extra_output_device(&dev);
+        }
+        if next_output_buf != self.config.audio.output_buffer_frames {
+            self.set_output_buffer_frames(next_output_buf);
+        }
+        if next_pt_enabled != self.config.audio.passthrough.enabled {
+            self.set_passthrough_enabled(next_pt_enabled);
+        }
+        if next_pt_muted != self.config.audio.passthrough.muted {
+            self.set_passthrough_muted(next_pt_muted);
+        }
+        if next_pt_input != self.config.audio.passthrough.input_device {
+            self.set_passthrough_input_device(next_pt_input);
+        }
+        if let Some(dev) = toggle_pt_output {
+            self.toggle_passthrough_output_device(&dev);
+        }
+        if next_pt_buf != self.config.audio.passthrough.buffer_frames {
+            self.set_passthrough_buffer_frames(next_pt_buf);
+        }
+        if pt_vol_commit {
+            self.set_passthrough_volume(next_pt_vol, true);
+        } else if pt_vol_changed {
+            self.set_passthrough_volume(next_pt_vol, false);
+        }
+    }
+
     fn poll_global_hotkeys(&mut self) {
         for action in self.hotkey_registry.poll_triggered() {
             match action {
@@ -1830,6 +2253,7 @@ impl SoundboardApp {
         self.render_central_grid(ui);
         self.render_slot_editor_modal(ui);
         self.render_page_settings_modal(ui);
+        self.render_routing_window(ui.ctx());
     }
 }
 
