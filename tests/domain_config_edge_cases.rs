@@ -453,3 +453,40 @@ fn phase6_window_geometry_persistence_and_missing_audio_relocation() {
         Some(PathBuf::from("/Users/old/other/hit.wav"))
     );
 }
+
+#[test]
+fn phase6_multipage_missing_paths_and_case_insensitive_relocation() {
+    let dir = TempDirGuard::new("phase6-ci-relocate");
+    let audio_root = dir.path.join("audio");
+    fs::create_dir_all(&audio_root).unwrap();
+    let real_horn = audio_root.join("airhorn.wav");
+    fs::write(&real_horn, b"h").unwrap();
+
+    let mut p0_ok = SoundSlot::new("s0", "Existing");
+    p0_ok.audio_path = Some(real_horn.clone());
+    let p0_none = SoundSlot::new("s1", "Empty");
+    let mut p0 = Page::new("p0", "Page 0");
+    p0.slots = vec![p0_ok, p0_none];
+
+    let mut p1_missing = SoundSlot::new("s2", "UpperCaseHorn");
+    p1_missing.audio_path = Some(PathBuf::from("/old/machine/AIRHORN.WAV"));
+    let mut p1 = Page::new("p1", "Page 1");
+    p1.slots = vec![p1_missing];
+
+    let mut cfg = AppConfig {
+        pages: vec![p0, p1],
+        ..Default::default()
+    };
+
+    let missing = find_missing_audio_paths(&cfg);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].page_index, 1);
+    assert_eq!(missing[0].slot_index, 0);
+    assert_eq!(missing[0].slot_id, "s2");
+
+    let report = relocate_missing_paths_in_folder(&mut cfg, &audio_root).expect("relocate");
+    assert_eq!(report.relocated_count, 1);
+    assert_eq!(report.still_missing_count, 0);
+    assert!(report.ambiguous_slots.is_empty());
+    assert_eq!(cfg.pages[1].slots[0].audio_path, Some(real_horn));
+}

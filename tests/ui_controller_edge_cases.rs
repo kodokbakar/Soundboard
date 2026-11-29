@@ -1655,3 +1655,120 @@ fn phase6_destructive_confirmations_and_modal_shortcut_blocking() {
     assert!(controls.lock().unwrap().players.is_empty());
     assert!(app.search_query.is_empty());
 }
+
+#[test]
+fn phase6_import_errors_cancel_relink_metadata_and_ctrl_f_blocking() {
+    let ctx = egui::Context::default();
+    let dir = TempDirGuard::new("phase6-edge-extra");
+    let live_cfg_path = dir.path.join("live_config.json");
+    let corrupt_path = dir.path.join("corrupt.json");
+    let invalid_geom_path = dir.path.join("invalid_geom.json");
+    let valid_import_path = dir.path.join("valid_import.json");
+    let real_bell = dir.path.join("bell.wav");
+    fs::write(&real_bell, b"b").unwrap();
+
+    fs::write(&corrupt_path, "{not valid json").unwrap();
+    fs::write(
+        &invalid_geom_path,
+        r#"{"schema_version":1,"window":{"height":600.0},"pages":[]}"#,
+    )
+    .unwrap();
+
+    let (backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(
+        AppConfig {
+            audio: AudioRoutingConfig {
+                output_device: Some("Speakers".to_string()),
+                master_volume: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        Some(live_cfg_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("KeepMe"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("/missing/bell.wav"));
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+    {
+        let slot = &mut app.config.pages[p0].slots[0];
+        slot.label = "Custom Bell".to_string();
+        slot.color = Some([255, 85, 0, 255]);
+        slot.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("F8"));
+        slot.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("B"));
+        slot.looped = true;
+        slot.volume = 0.45;
+        slot.trigger_slot_id = Some("other-slot".to_string());
+    }
+    app.sync_hotkeys();
+
+    // 1. Corrupted JSON import fails, sets config_warning, leaves config/hotkeys/audio intact.
+    assert!(app.request_import_config(corrupt_path).is_err());
+    assert!(app.config_warning.is_some());
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages[0].name, "KeepMe");
+    assert_eq!(app.config.audio.master_volume, 0.8);
+
+    // 2. Invalid WindowGeometry import fails, sets config_warning, leaves config intact.
+    app.config_warning = None;
+    assert!(app.request_import_config(invalid_geom_path).is_err());
+    assert!(app.config_warning.is_some());
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages[0].name, "KeepMe");
+
+    // 3. Valid import -> Ctrl+F blocked while pending_confirmation is open -> cancel aborts cleanly.
+    let imp_cfg = AppConfig {
+        pages: vec![Page::new("imp-p", "ImportedPage")],
+        ..Default::default()
+    };
+    soundboard_kb::config::save_to_path(&valid_import_path, &imp_cfg).unwrap();
+    app.request_import_config(valid_import_path)
+        .expect("valid import request");
+    assert!(app.pending_confirmation.is_some());
+
+    let search_id = egui::Id::unique("quick_search_input");
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::F, egui::Modifiers::CTRL)],
+        egui::Modifiers::CTRL,
+    );
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    app.cancel_pending_action();
+    assert!(app.pending_confirmation.is_none());
+    assert_eq!(app.config.pages.len(), 1);
+    assert_eq!(app.config.pages[0].name, "KeepMe");
+
+    // 4. relink_slot_audio preserves metadata, persists to disk, and errors on unknown slot_id.
+    assert!(
+        app.relink_slot_audio("unknown-slot", real_bell.clone())
+            .is_err()
+    );
+    app.relink_slot_audio(&slot_id, real_bell.clone())
+        .expect("relink existing slot");
+    assert!(app.missing_audio_slots.is_empty());
+
+    let slot = &app.config.pages[0].slots[0];
+    assert_eq!(slot.audio_path, Some(real_bell.clone()));
+    assert_eq!(slot.label, "Custom Bell");
+    assert_eq!(slot.color, Some([255, 85, 0, 255]));
+    assert_eq!(
+        slot.hotkey,
+        Some(soundboard_kb::model::HotkeyBinding::new("F8"))
+    );
+    assert_eq!(
+        slot.local_hotkey,
+        Some(soundboard_kb::model::HotkeyBinding::new("B"))
+    );
+    assert!(slot.looped);
+    assert!((slot.volume - 0.45).abs() < 1e-6);
+    assert_eq!(slot.trigger_slot_id.as_deref(), Some("other-slot"));
+
+    let persisted = load_from_path(&live_cfg_path).expect("persisted config");
+    assert_eq!(persisted.pages[0].slots[0].audio_path, Some(real_bell));
+}
