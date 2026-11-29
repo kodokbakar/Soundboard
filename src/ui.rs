@@ -1718,11 +1718,33 @@ impl SoundboardApp {
         }
 
         let search_id = egui::Id::unique("quick_search_input");
+        let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
+        let local_silence_id = egui::Id::unique("local_silence_hotkey_input");
         let search_focused = ctx.memory(|m| m.has_focus(search_id));
         let text_focused = ctx.text_edit_focused();
         let events = ctx.input(|i| i.events.clone());
 
-        if search_focused || (!text_focused && !self.search_query.trim().is_empty()) {
+        // egui's Memory::begin_pass clears focus on Escape before render_ui runs, so also check
+        // whether a non-search TextEdit just lost focus to Escape on this frame.
+        let escape_pressed = events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        let other_text_edit_had_focus_on_escape = escape_pressed
+            && ctx.memory(|m| {
+                m.had_focus_last_frame(global_silence_id)
+                    || m.had_focus_last_frame(local_silence_id)
+            });
+        let block_search_nav =
+            (text_focused && !search_focused) || other_text_edit_had_focus_on_escape;
+
+        if search_focused || (!block_search_nav && !self.search_query.trim().is_empty()) {
             for event in &events {
                 if let egui::Event::Key {
                     key, pressed: true, ..
@@ -1747,7 +1769,7 @@ impl SoundboardApp {
             }
         }
 
-        if text_focused {
+        if text_focused || other_text_edit_had_focus_on_escape {
             return;
         }
 
