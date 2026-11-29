@@ -16,7 +16,7 @@
 | `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `integrator` | `main` (merged `feat/phase1-domain-config`) | `DONE` | Merged `ca0f802` → `680a5b0`; `tester` PASS (21 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-2` | Phase 2 — Core Audio Engine & Output Selection (v0.2) | `integrator` | `main` (merged `feat/phase2-audio-engine`) | `DONE` | Merged `47a6b75` → `b95fa50`; `tester` PASS (33 tests), `reviewer` APPROVE; `fmt`/`clippy`/`test`/`build` pass on `main` |
 | `phase-3` | Phase 3 — Basic Soundboard UI & Grid Management (v0.3 — Alpha) | `integrator` | `main` (merged `feat/phase3-ui-grid`) | `DONE` | Merged `c3c1230` → `14c596d`; `tester` PASS (45 tests), `reviewer` APPROVE; `fmt`/`clippy`/`test`/`build` pass on `main` |
-| `phase-4` | Phase 4 — Global/Local Hotkeys & Quick Search (v0.4) | `researcher` / `planner` | `feat/phase4-hotkeys-search` / `../soundboard-KB-wt/phase4-hotkeys-search` | `WIP` | Researching `global-hotkey 0.10` APIs & preparing Phase 4 plan |
+| `phase-4` | Phase 4 — Global/Local Hotkeys & Quick Search (v0.4) | `developer` / `tester` / `reviewer` | `feat/phase4-hotkeys-search` / `../soundboard-KB-wt/phase4-hotkeys-search` | `WIP` | Commits `c5155ed` + `85feb65`: `tester` PASS (57 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
