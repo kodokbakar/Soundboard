@@ -15,7 +15,7 @@
 | `init` | Initialize Rust Cargo project (`.gitignore`, `Cargo.toml`, minimal `src/main.rs` + smoke test) | `integrator` | `main` (merged `feat/init`) | `DONE` | Merged `842128f` → `bf739fe`; `tester` PASS, `reviewer` APPROVE; `cargo test`/`clippy`/`fmt`/`build` pass on `main` |
 | `phase-1` | Phase 1 — Core Domain Model & Configuration (v0.1) | `integrator` | `main` (merged `feat/phase1-domain-config`) | `DONE` | Merged `ca0f802` → `680a5b0`; `tester` PASS (21 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-2` | Phase 2 — Core Audio Engine & Output Selection (v0.2) | `integrator` | `main` (merged `feat/phase2-audio-engine`) | `DONE` | Merged `47a6b75` → `b95fa50`; `tester` PASS (33 tests), `reviewer` APPROVE; `fmt`/`clippy`/`test`/`build` pass on `main` |
-| `phase-3` | Phase 3 — Basic Soundboard UI & Grid Management (v0.3 — Alpha) | `researcher` / `planner` | `feat/phase3-ui-grid` / `../soundboard-KB-wt/phase3-ui-grid` | `WIP` | Researching `egui 0.37` + `rfd 0.18` APIs & preparing Phase 3 plan |
+| `phase-3` | Phase 3 — Basic Soundboard UI & Grid Management (v0.3 — Alpha) | `developer` / `tester` / `reviewer` | `feat/phase3-ui-grid` / `../soundboard-KB-wt/phase3-ui-grid` | `WIP` | Commits `ee40521` + `c3c1230`: `tester` PASS (45 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
