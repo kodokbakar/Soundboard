@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use eframe::egui;
-use global_hotkey::hotkey::HotKey;
+use global_hotkey::hotkey::{Code, HotKey};
 use soundboard_kb::hotkey::{
-    HotkeyAction, HotkeyBackend, HotkeyRegisterError, HotkeyRegistry, parse_hotkey,
+    HotkeyAction, HotkeyBackend, HotkeyRegisterError, HotkeyRegistry, format_hotkey_from_egui,
+    format_hotkey_from_text, parse_hotkey,
 };
 use soundboard_kb::model::{AppConfig, HotkeyBinding, Page, SoundSlot};
 
@@ -109,7 +110,7 @@ fn canonical_duplicate_conflict_keeps_first_and_warns() {
 }
 
 #[test]
-fn os_already_registered_and_failed_emit_warnings_and_fall_back_to_local() {
+fn os_already_registered_and_failed_emit_warnings_without_local_fallback() {
     let (backend, state) = FakeHotkeyBackend::new();
     let hk_taken = parse_hotkey("Ctrl+Shift+1").unwrap();
     let hk_fail = parse_hotkey("F9").unwrap();
@@ -131,10 +132,12 @@ fn os_already_registered_and_failed_emit_warnings_and_fall_back_to_local() {
     s1.hotkey = Some(HotkeyBinding::new("Ctrl+Shift+1"));
     let mut s2 = SoundSlot::new("s2", "Denied");
     s2.hotkey = Some(HotkeyBinding::new("F9"));
+    s2.local_hotkey = Some(HotkeyBinding::new("Insert"));
     page.slots = vec![s1, s2];
 
     let cfg = AppConfig {
         silence_hotkey: Some(HotkeyBinding::new("Escape")),
+        silence_local_hotkey: Some(HotkeyBinding::new("Backspace")),
         pages: vec![page],
         ..Default::default()
     };
@@ -144,27 +147,32 @@ fn os_already_registered_and_failed_emit_warnings_and_fall_back_to_local() {
     assert!(warnings[0].contains("already registered"));
     assert!(warnings[1].contains("os denied"));
     assert!(reg.has_active_global_hotkeys());
+    // Only global hotkeys were sent to OS backend (not local Backspace or Insert).
     assert_eq!(state.borrow().registered.len(), 1);
     assert!(state.borrow().registered.contains(&hk_ok));
+    assert_eq!(state.borrow().register_calls.len(), 3);
 
-    // OS-registered Escape is skipped by match_local so it doesn't double-fire when focused.
+    // Global hotkeys (even failed ones) do NOT match locally.
     assert_eq!(
         reg.match_local(egui::Key::Escape, egui::Modifiers::NONE),
         None
     );
-
-    // Failed/AlreadyRegistered hotkeys still match locally!
     assert_eq!(
         reg.match_local(
             egui::Key::Num1,
             egui::Modifiers::CTRL | egui::Modifiers::SHIFT
         ),
-        Some(HotkeyAction::PlaySlot {
-            slot_id: "s1".to_string()
-        })
+        None
+    );
+    assert_eq!(reg.match_local(egui::Key::F9, egui::Modifiers::NONE), None);
+
+    // Local hotkeys match locally!
+    assert_eq!(
+        reg.match_local(egui::Key::Backspace, egui::Modifiers::NONE),
+        Some(HotkeyAction::SilenceAll)
     );
     assert_eq!(
-        reg.match_local(egui::Key::F9, egui::Modifiers::NONE),
+        reg.match_local(egui::Key::Insert, egui::Modifiers::NONE),
         Some(HotkeyAction::PlaySlot {
             slot_id: "s2".to_string()
         })
@@ -256,4 +264,109 @@ fn canonical_duplicate_modifier_order_and_unregister_error_handling() {
     assert!(warnings[0].contains("Failed to unregister global hotkey"));
     assert!(warnings[0].contains("unregister failed"));
     assert!(!reg.has_active_global_hotkeys());
+}
+
+#[test]
+fn parse_aliases_format_and_match_special_and_numpad_keys() {
+    assert_eq!(parse_hotkey("ins").unwrap().key, Code::Insert);
+    assert_eq!(parse_hotkey("del").unwrap().key, Code::Delete);
+    assert_eq!(parse_hotkey("bs").unwrap().key, Code::Backspace);
+    assert_eq!(parse_hotkey("bksp").unwrap().key, Code::Backspace);
+    assert_eq!(parse_hotkey("back").unwrap().key, Code::Backspace);
+    assert_eq!(parse_hotkey("esc").unwrap().key, Code::Escape);
+    assert_eq!(parse_hotkey("return").unwrap().key, Code::Enter);
+    assert_eq!(parse_hotkey("pgup").unwrap().key, Code::PageUp);
+    assert_eq!(parse_hotkey("pgdn").unwrap().key, Code::PageDown);
+    assert_eq!(parse_hotkey("Numpad0").unwrap().key, Code::Numpad0);
+    assert_eq!(parse_hotkey("np9").unwrap().key, Code::Numpad9);
+    assert_eq!(parse_hotkey("Numpad+").unwrap().key, Code::NumpadAdd);
+    assert_eq!(parse_hotkey("np+").unwrap().key, Code::NumpadAdd);
+    assert_eq!(
+        parse_hotkey("Ctrl+Numpad+").unwrap(),
+        parse_hotkey("Ctrl+NumpadAdd").unwrap()
+    );
+    assert_eq!(parse_hotkey("np*").unwrap().key, Code::NumpadMultiply);
+    assert_eq!(parse_hotkey("np/").unwrap().key, Code::NumpadDivide);
+    assert_eq!(parse_hotkey("np.").unwrap().key, Code::NumpadDecimal);
+    assert_eq!(parse_hotkey("np-").unwrap().key, Code::NumpadSubtract);
+    assert_eq!(parse_hotkey("npenter").unwrap().key, Code::NumpadEnter);
+    assert_eq!(parse_hotkey("np=").unwrap().key, Code::NumpadEqual);
+    assert!(parse_hotkey("Ctrl+Del").is_ok());
+    assert!(parse_hotkey("Shift+Ins").is_ok());
+    assert!(parse_hotkey("Ctrl+").is_err());
+    assert!(parse_hotkey("+").is_err());
+    assert!(parse_hotkey("Ctrl++").is_err());
+
+    assert_eq!(
+        format_hotkey_from_egui(egui::Key::Backspace, egui::Modifiers::NONE).as_deref(),
+        Some("Backspace")
+    );
+    assert_eq!(
+        format_hotkey_from_egui(egui::Key::Insert, egui::Modifiers::SHIFT).as_deref(),
+        Some("Shift+Insert")
+    );
+    assert_eq!(
+        format_hotkey_from_egui(egui::Key::Delete, egui::Modifiers::CTRL).as_deref(),
+        Some("Ctrl+Delete")
+    );
+    assert_eq!(
+        format_hotkey_from_egui(egui::Key::Plus, egui::Modifiers::NONE).as_deref(),
+        Some("NumpadAdd")
+    );
+    assert_eq!(
+        format_hotkey_from_text("*", egui::Modifiers::NONE).as_deref(),
+        Some("NumpadMultiply")
+    );
+    assert_eq!(format_hotkey_from_text("a", egui::Modifiers::NONE), None);
+
+    // Local matching for Backspace, Insert, Delete, NumpadMultiply, NumpadDivide, NumpadDecimal
+    let mut page = Page::new("p1", "Main");
+    let mut s1 = SoundSlot::new("s1", "Del");
+    s1.local_hotkey = Some(HotkeyBinding::new("Ctrl+Del"));
+    let mut s2 = SoundSlot::new("s2", "Mul");
+    s2.local_hotkey = Some(HotkeyBinding::new("np*"));
+    let mut s3 = SoundSlot::new("s3", "Div");
+    s3.local_hotkey = Some(HotkeyBinding::new("np/"));
+    let mut s4 = SoundSlot::new("s4", "Dec");
+    s4.local_hotkey = Some(HotkeyBinding::new("np."));
+    page.slots = vec![s1, s2, s3, s4];
+
+    let cfg = AppConfig {
+        silence_local_hotkey: Some(HotkeyBinding::new("bs")),
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let mut reg = HotkeyRegistry::without_backend();
+    let warnings = reg.sync_with_config(&cfg);
+    assert!(warnings.is_empty());
+
+    assert_eq!(
+        reg.match_local(egui::Key::Backspace, egui::Modifiers::NONE),
+        Some(HotkeyAction::SilenceAll)
+    );
+    assert_eq!(
+        reg.match_local(egui::Key::Delete, egui::Modifiers::CTRL),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s1".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_text("*", egui::Modifiers::NONE),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s2".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local(egui::Key::Slash, egui::Modifiers::NONE),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s3".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local(egui::Key::Period, egui::Modifiers::NONE),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "s4".to_string()
+        })
+    );
 }

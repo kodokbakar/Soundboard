@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use eframe::egui;
 use soundboard_kb::audio::{AudioBackend, AudioEngine, AudioPlayer, OutputOpenResult};
 use soundboard_kb::config::load_from_path;
 use soundboard_kb::model::{AppConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
-use soundboard_kb::ui::SoundboardApp;
+use soundboard_kb::ui::{HotkeyCaptureTarget, SoundboardApp};
 
 struct TempDirGuard {
     path: PathBuf,
@@ -533,8 +534,9 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
     assert!(app.save_slot_editor().is_err());
     assert!(app.slot_editor.is_some());
 
-    // Valid hotkey + stop_others_on_play saves and persists.
+    // Valid global + local hotkeys + stop_others_on_play save and persist.
     app.slot_editor.as_mut().unwrap().hotkey_text = "Ctrl+1".to_string();
+    app.slot_editor.as_mut().unwrap().local_hotkey_text = "Insert".to_string();
     app.slot_editor.as_mut().unwrap().stop_others_on_play = true;
     app.save_slot_editor().expect("save valid hotkey");
     assert_eq!(
@@ -543,6 +545,13 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
             .as_ref()
             .map(|h| h.shortcut.as_str()),
         Some("Ctrl+1")
+    );
+    assert_eq!(
+        app.config.pages[p0].slots[0]
+            .local_hotkey
+            .as_ref()
+            .map(|h| h.shortcut.as_str()),
+        Some("Insert")
     );
 
     // Self-trigger in slot editor is rejected.
@@ -563,7 +572,7 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
     app.slot_editor.as_mut().unwrap().hotkey_text = "F2".to_string();
     app.save_slot_editor().unwrap();
 
-    // Silence hotkey validation & persistence.
+    // Silence hotkey (global & local) validation & persistence.
     assert!(app.set_silence_hotkey(Some("BadKey!!!")).is_err());
     app.set_silence_hotkey(Some("  Escape  "))
         .expect("set silence hotkey");
@@ -574,6 +583,18 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
             .as_ref()
             .map(|h| h.shortcut.as_str()),
         Some("Escape")
+    );
+
+    assert!(app.set_silence_local_hotkey(Some("BadKey!!!")).is_err());
+    app.set_silence_local_hotkey(Some("  Backspace  "))
+        .expect("set silence local hotkey");
+    assert_eq!(app.silence_local_hotkey_text, "Backspace");
+    assert_eq!(
+        app.config
+            .silence_local_hotkey
+            .as_ref()
+            .map(|h| h.shortcut.as_str()),
+        Some("Backspace")
     );
 
     let loaded = load_from_path(&config_path).expect("reload persisted config");
@@ -588,10 +609,19 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
     assert_eq!(matches[2].label, "Air");
     assert!(!matches[2].has_audio);
 
-    // Search by hotkey or page name works too.
+    // Search by global or local hotkey or page name works too.
     app.set_search_query("f2");
     assert_eq!(app.search_matches().len(), 1);
     assert_eq!(app.search_matches()[0].label, "Air Raid");
+    assert_eq!(app.search_matches()[0].global_hotkey.as_deref(), Some("F2"));
+
+    app.set_search_query("insert");
+    assert_eq!(app.search_matches().len(), 1);
+    assert_eq!(app.search_matches()[0].label, "Airhorn");
+    assert_eq!(
+        app.search_matches()[0].local_hotkey.as_deref(),
+        Some("Insert")
+    );
 
     // Navigation and playback.
     app.set_search_query("air");
@@ -609,6 +639,11 @@ fn slot_editor_hotkey_validation_silence_hotkey_and_quick_search() {
     app.set_silence_hotkey(None).expect("clear silence hotkey");
     assert_eq!(app.config.silence_hotkey, None);
     assert!(app.silence_hotkey_text.is_empty());
+
+    app.set_silence_local_hotkey(None)
+        .expect("clear silence local hotkey");
+    assert_eq!(app.config.silence_local_hotkey, None);
+    assert!(app.silence_local_hotkey_text.is_empty());
 }
 
 #[test]
@@ -657,4 +692,192 @@ fn standalone_stop_others_three_hop_trigger_chain_and_self_trigger_guard() {
     app.play_slot(&s_a);
     poll_until(&mut app, |a| a.playing_slots.contains(&s_a));
     assert_eq!(controls.lock().unwrap().players.len(), before_count + 1);
+}
+
+fn run_headless_frame(
+    ctx: &egui::Context,
+    app: &mut SoundboardApp,
+    events: Vec<egui::Event>,
+    _modifiers: egui::Modifiers,
+) {
+    let raw_input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw_input, |ui| {
+        app.render_ui(ui);
+    });
+    output.textures_delta.clear();
+}
+
+fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn headless_quick_search_frame1_typing_focus_and_navigation_guard() {
+    let ctx = egui::Context::default();
+    let mut app = SoundboardApp::default();
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("airhorn.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("bell.wav"));
+
+    // Initial layout frame
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    let search_id = egui::Id::unique("quick_search_input");
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    // Frame 1: direct typing 'a' immediately populates search_query and focuses quick_search_input.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("a".to_string())],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.search_query, "a");
+    assert!(ctx.memory(|m| m.has_focus(search_id)));
+
+    // Frame 2: typing 'i' appends via TextEdit with no duplication ("ai", not "aii").
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("i".to_string())],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.search_query, "ai");
+
+    // Escape clears search and surrenders focus.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert!(app.search_query.is_empty());
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    // '/' focuses search without inserting '/'.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![
+            key_press(egui::Key::Slash, egui::Modifiers::NONE),
+            egui::Event::Text("/".to_string()),
+        ],
+        egui::Modifiers::NONE,
+    );
+    assert!(app.search_query.is_empty());
+    assert!(ctx.memory(|m| m.has_focus(search_id)));
+
+    // Escape again, then Ctrl+F focuses search.
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert!(!ctx.memory(|m| m.has_focus(search_id)));
+
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::F, egui::Modifiers::CTRL)],
+        egui::Modifiers::CTRL,
+    );
+    assert!(ctx.memory(|m| m.has_focus(search_id)));
+
+    // Navigation guard: when another TextEdit is focused and search_query is non-empty,
+    // ArrowDown / Enter must NOT hijack Quick Search!
+    app.set_search_query("a");
+    let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
+    ctx.memory_mut(|m| m.request_focus(global_silence_id));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    assert!(ctx.memory(|m| m.has_focus(global_silence_id)));
+    assert_eq!(app.selected_search_index, 0);
+
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.selected_search_index, 0);
+    assert_eq!(app.search_query, "a");
+}
+
+#[test]
+fn headless_hotkey_capture_records_special_keys_and_escape_cancels() {
+    let ctx = egui::Context::default();
+    let mut app = SoundboardApp::default();
+    let p0 = app.add_page(Some("Main"));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+
+    // GlobalSilence capture -> Backspace
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::GlobalSilence);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Backspace, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.capturing_hotkey, None);
+    assert_eq!(app.silence_hotkey_text, "Backspace");
+    assert!(app.search_query.is_empty());
+
+    // LocalSilence capture -> Insert
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::LocalSilence);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Insert, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.capturing_hotkey, None);
+    assert_eq!(app.silence_local_hotkey_text, "Insert");
+
+    // SlotGlobal capture -> Delete
+    app.open_slot_editor(p0, 0);
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::SlotGlobal);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Delete, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.capturing_hotkey, None);
+    assert_eq!(app.slot_editor.as_ref().unwrap().hotkey_text, "Delete");
+
+    // SlotLocal capture -> NumpadMultiply via Event::Text("*")
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::SlotLocal);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("*".to_string())],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.capturing_hotkey, None);
+    assert_eq!(
+        app.slot_editor.as_ref().unwrap().local_hotkey_text,
+        "NumpadMultiply"
+    );
+
+    // Escape cancels capture without overwriting existing value
+    app.capturing_hotkey = Some(HotkeyCaptureTarget::SlotLocal);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.capturing_hotkey, None);
+    assert_eq!(
+        app.slot_editor.as_ref().unwrap().local_hotkey_text,
+        "NumpadMultiply"
+    );
 }

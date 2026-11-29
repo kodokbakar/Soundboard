@@ -47,6 +47,8 @@ pub struct AppConfig {
     pub pages: Vec<Page>,
     #[serde(default)]
     pub silence_hotkey: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub silence_local_hotkey: Option<HotkeyBinding>,
 }
 
 impl Default for AppConfig {
@@ -56,6 +58,7 @@ impl Default for AppConfig {
             audio: AudioRoutingConfig::default(),
             pages: Vec::new(),
             silence_hotkey: None,
+            silence_local_hotkey: None,
         }
     }
 }
@@ -109,6 +112,8 @@ pub struct SoundSlot {
     pub audio_path: Option<PathBuf>,
     #[serde(default)]
     pub hotkey: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub local_hotkey: Option<HotkeyBinding>,
     #[serde(default = "default_volume")]
     pub volume: f32,
     #[serde(default)]
@@ -130,6 +135,7 @@ impl SoundSlot {
             label: label.into(),
             audio_path: None,
             hotkey: None,
+            local_hotkey: None,
             volume: DEFAULT_VOLUME,
             looped: false,
             color: None,
@@ -325,6 +331,7 @@ impl AppConfig {
         normalize_optional_string(&mut self.audio.output_device);
         self.audio.master_volume = clamp_volume(self.audio.master_volume);
         normalize_optional_hotkey(&mut self.silence_hotkey);
+        normalize_optional_hotkey(&mut self.silence_local_hotkey);
 
         for page in &mut self.pages {
             page.id = page.id.trim().to_string();
@@ -337,6 +344,7 @@ impl AppConfig {
                     slot.audio_path = None;
                 }
                 normalize_optional_hotkey(&mut slot.hotkey);
+                normalize_optional_hotkey(&mut slot.local_hotkey);
                 slot.volume = clamp_volume(slot.volume);
                 normalize_optional_string(&mut slot.trigger_slot_id);
             }
@@ -370,6 +378,14 @@ impl AppConfig {
         {
             return Err(ValidationError::BlankHotkey {
                 target: "silence_hotkey".to_string(),
+            });
+        }
+
+        if let Some(silence_local) = &self.silence_local_hotkey
+            && silence_local.shortcut.trim().is_empty()
+        {
+            return Err(ValidationError::BlankHotkey {
+                target: "silence_local_hotkey".to_string(),
             });
         }
 
@@ -431,6 +447,13 @@ impl AppConfig {
                         target: format!("pages[{pi}].slots[{si}].hotkey"),
                     });
                 }
+                if let Some(local_hotkey) = &slot.local_hotkey
+                    && local_hotkey.shortcut.trim().is_empty()
+                {
+                    return Err(ValidationError::BlankHotkey {
+                        target: format!("pages[{pi}].slots[{si}].local_hotkey"),
+                    });
+                }
                 if !is_valid_volume(slot.volume) {
                     return Err(ValidationError::InvalidVolume {
                         target: format!("pages[{pi}].slots[{si}].volume"),
@@ -468,6 +491,7 @@ mod tests {
         assert_eq!(cfg.audio.master_volume, DEFAULT_VOLUME);
         assert!(cfg.pages.is_empty());
         assert_eq!(cfg.silence_hotkey, None);
+        assert_eq!(cfg.silence_local_hotkey, None);
         assert_eq!(cfg.total_slots(), 0);
         assert_eq!(cfg.validate(), Ok(()));
 
@@ -511,6 +535,7 @@ mod tests {
             },
             pages: vec![page],
             silence_hotkey: Some(HotkeyBinding::new("  Escape  ")),
+            silence_local_hotkey: Some(HotkeyBinding::new("  Backspace  ")),
         };
 
         cfg.normalize();
@@ -518,6 +543,10 @@ mod tests {
         assert_eq!(cfg.audio.output_device.as_deref(), Some("Speakers"));
         assert_eq!(cfg.audio.master_volume, DEFAULT_VOLUME);
         assert_eq!(cfg.silence_hotkey, Some(HotkeyBinding::new("Escape")));
+        assert_eq!(
+            cfg.silence_local_hotkey,
+            Some(HotkeyBinding::new("Backspace"))
+        );
         assert_eq!(cfg.pages[0].id, "page-1");
         assert_eq!(cfg.pages[0].name, "Main Page");
         assert_eq!(cfg.pages[0].slots[0].id, "slot-1");

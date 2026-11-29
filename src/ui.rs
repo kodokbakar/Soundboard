@@ -6,7 +6,10 @@ use eframe::egui;
 
 use crate::audio::{AudioCommand, AudioEngine, AudioEvent};
 use crate::config::{load_startup_config, save_to_path};
-use crate::hotkey::{HotkeyAction, HotkeyBackend, HotkeyRegistry, OsHotkeyBackend, parse_hotkey};
+use crate::hotkey::{
+    HotkeyAction, HotkeyBackend, HotkeyRegistry, OsHotkeyBackend, format_hotkey_from_egui,
+    format_hotkey_from_text, parse_hotkey,
+};
 use crate::model::{
     AppConfig, DEFAULT_VOLUME, HotkeyBinding, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM, Page,
     SoundSlot, clamp_volume, resolve_page_grid,
@@ -15,13 +18,22 @@ use crate::model::{
 const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "ogg", "flac", "m4a", "aac", "opus"];
 const MAX_TRIGGER_CHAIN_DEPTH: usize = 16;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyCaptureTarget {
+    GlobalSilence,
+    LocalSilence,
+    SlotGlobal,
+    SlotLocal,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchMatch {
     pub page_index: usize,
     pub page_name: String,
     pub slot_id: String,
     pub label: String,
-    pub hotkey: Option<String>,
+    pub global_hotkey: Option<String>,
+    pub local_hotkey: Option<String>,
     pub has_audio: bool,
 }
 
@@ -42,6 +54,7 @@ pub struct SlotEditorState {
     pub label: String,
     pub audio_path_text: String,
     pub hotkey_text: String,
+    pub local_hotkey_text: String,
     pub volume: f32,
     pub looped: bool,
     pub stop_others_on_play: bool,
@@ -67,6 +80,8 @@ pub struct SoundboardApp {
     pub hotkey_registry: HotkeyRegistry,
     pub hotkey_warnings: Vec<String>,
     pub silence_hotkey_text: String,
+    pub silence_local_hotkey_text: String,
+    pub capturing_hotkey: Option<HotkeyCaptureTarget>,
     pub search_query: String,
     pub selected_search_index: usize,
     focus_search_requested: bool,
@@ -105,6 +120,11 @@ impl SoundboardApp {
             .as_ref()
             .map(|h| h.shortcut.clone())
             .unwrap_or_default();
+        let silence_local_hotkey_text = config
+            .silence_local_hotkey
+            .as_ref()
+            .map(|h| h.shortcut.clone())
+            .unwrap_or_default();
         let mut app = Self {
             config,
             config_path,
@@ -122,6 +142,8 @@ impl SoundboardApp {
             hotkey_registry: HotkeyRegistry::without_backend(),
             hotkey_warnings: Vec::new(),
             silence_hotkey_text,
+            silence_local_hotkey_text,
+            capturing_hotkey: None,
             search_query: String::new(),
             selected_search_index: 0,
             focus_search_requested: false,
@@ -148,6 +170,21 @@ impl SoundboardApp {
         } else {
             self.config.silence_hotkey = None;
             self.silence_hotkey_text.clear();
+        }
+        self.persist_config();
+        self.sync_hotkeys();
+        Ok(())
+    }
+
+    pub fn set_silence_local_hotkey(&mut self, shortcut: Option<&str>) -> Result<(), String> {
+        let trimmed = shortcut.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(s) = trimmed {
+            parse_hotkey(s)?;
+            self.config.silence_local_hotkey = Some(HotkeyBinding::new(s));
+            self.silence_local_hotkey_text = s.to_string();
+        } else {
+            self.config.silence_local_hotkey = None;
+            self.silence_local_hotkey_text.clear();
         }
         self.persist_config();
         self.sync_hotkeys();
@@ -429,6 +466,11 @@ impl SoundboardApp {
                     .as_ref()
                     .map(|h| h.shortcut.clone())
                     .unwrap_or_default(),
+                local_hotkey_text: slot
+                    .local_hotkey
+                    .as_ref()
+                    .map(|h| h.shortcut.clone())
+                    .unwrap_or_default(),
                 volume: slot.volume,
                 looped: slot.looped,
                 stop_others_on_play: slot.stop_others_on_play,
@@ -443,6 +485,7 @@ impl SoundboardApp {
                 label: format!("Slot {}", usize::from(cell_idx) + 1),
                 audio_path_text: String::new(),
                 hotkey_text: String::new(),
+                local_hotkey_text: String::new(),
                 volume: DEFAULT_VOLUME,
                 looped: false,
                 stop_others_on_play: false,
@@ -494,6 +537,20 @@ impl SoundboardApp {
             }
         };
 
+        let local_hotkey = {
+            let trimmed = editor.local_hotkey_text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                if let Err(err) = parse_hotkey(trimmed) {
+                    editor.error = Some(err.clone());
+                    self.slot_editor = Some(editor);
+                    return Err(err);
+                }
+                Some(HotkeyBinding::new(trimmed))
+            }
+        };
+
         let trigger_slot_id = editor
             .trigger_slot_id
             .as_deref()
@@ -518,6 +575,7 @@ impl SoundboardApp {
             slot.label = trimmed_label.clone();
             slot.audio_path = audio_path.clone();
             slot.hotkey = hotkey.clone();
+            slot.local_hotkey = local_hotkey.clone();
             slot.volume = volume;
             slot.looped = editor.looped;
             slot.stop_others_on_play = editor.stop_others_on_play;
@@ -542,6 +600,7 @@ impl SoundboardApp {
             let mut slot = SoundSlot::new(id, trimmed_label);
             slot.audio_path = audio_path;
             slot.hotkey = hotkey;
+            slot.local_hotkey = local_hotkey;
             slot.volume = volume;
             slot.looped = editor.looped;
             slot.stop_others_on_play = editor.stop_others_on_play;
@@ -551,6 +610,12 @@ impl SoundboardApp {
             self.config.pages[editor.page_index].slots.push(slot);
         }
 
+        if matches!(
+            self.capturing_hotkey,
+            Some(HotkeyCaptureTarget::SlotGlobal | HotkeyCaptureTarget::SlotLocal)
+        ) {
+            self.capturing_hotkey = None;
+        }
         self.persist_config();
         self.sync_hotkeys();
         Ok(())
@@ -570,6 +635,12 @@ impl SoundboardApp {
             self.stop_slot(&slot_id);
         }
         self.config.pages[page_idx].slots.remove(slot_idx);
+        if matches!(
+            self.capturing_hotkey,
+            Some(HotkeyCaptureTarget::SlotGlobal | HotkeyCaptureTarget::SlotLocal)
+        ) {
+            self.capturing_hotkey = None;
+        }
         self.clear_dangling_triggers(&[slot_id]);
         self.persist_config();
         self.sync_hotkeys();
@@ -651,12 +722,15 @@ impl SoundboardApp {
             let page_lower = page.name.to_lowercase();
             for (slot_index, slot) in page.slots.iter().enumerate() {
                 let label_lower = slot.label.to_lowercase();
-                let hotkey_str = slot.hotkey.as_ref().map(|h| h.shortcut.clone());
-                let hotkey_lower = hotkey_str.as_deref().unwrap_or("").to_lowercase();
+                let global_hotkey_str = slot.hotkey.as_ref().map(|h| h.shortcut.clone());
+                let global_hotkey_lower = global_hotkey_str.as_deref().unwrap_or("").to_lowercase();
+                let local_hotkey_str = slot.local_hotkey.as_ref().map(|h| h.shortcut.clone());
+                let local_hotkey_lower = local_hotkey_str.as_deref().unwrap_or("").to_lowercase();
 
                 if !label_lower.contains(&query)
                     && !page_lower.contains(&query)
-                    && !hotkey_lower.contains(&query)
+                    && !global_hotkey_lower.contains(&query)
+                    && !local_hotkey_lower.contains(&query)
                 {
                     continue;
                 }
@@ -680,7 +754,8 @@ impl SoundboardApp {
                         page_name: page.name.clone(),
                         slot_id: slot.id.clone(),
                         label: slot.label.clone(),
-                        hotkey: hotkey_str,
+                        global_hotkey: global_hotkey_str,
+                        local_hotkey: local_hotkey_str,
                         has_audio,
                     },
                 ));
@@ -871,20 +946,89 @@ impl SoundboardApp {
 
                 ui.separator();
 
-                ui.label("Silence Key:");
-                ui.add(
+                ui.label("Global Silence:");
+                let global_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.silence_hotkey_text)
-                        .desired_width(90.0)
-                        .hint_text("e.g. Escape"),
+                        .id(egui::Id::unique("global_silence_hotkey_input"))
+                        .desired_width(85.0)
+                        .hint_text("e.g. Ctrl+F12"),
                 );
-                if ui.small_button("Set").clicked() {
+                let global_listening =
+                    self.capturing_hotkey == Some(HotkeyCaptureTarget::GlobalSilence);
+                if ui
+                    .small_button(if global_listening {
+                        "Listening..."
+                    } else {
+                        "Record"
+                    })
+                    .clicked()
+                {
+                    ui.ctx().memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                    self.capturing_hotkey = if global_listening {
+                        None
+                    } else {
+                        Some(HotkeyCaptureTarget::GlobalSilence)
+                    };
+                }
+                let global_enter =
+                    global_resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.small_button("Set").clicked() || global_enter {
                     let text = self.silence_hotkey_text.clone();
                     if let Err(err) = self.set_silence_hotkey(Some(&text)) {
                         self.hotkey_warnings.push(err);
                     }
+                    ui.ctx().memory_mut(|m| m.surrender_focus(global_resp.id));
                 }
                 if self.config.silence_hotkey.is_some() && ui.small_button("Clear").clicked() {
                     let _ = self.set_silence_hotkey(None);
+                }
+
+                ui.separator();
+
+                ui.label("Local Silence:");
+                let local_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.silence_local_hotkey_text)
+                        .id(egui::Id::unique("local_silence_hotkey_input"))
+                        .desired_width(85.0)
+                        .hint_text("e.g. Escape"),
+                );
+                let local_listening =
+                    self.capturing_hotkey == Some(HotkeyCaptureTarget::LocalSilence);
+                if ui
+                    .small_button(if local_listening {
+                        "Listening..."
+                    } else {
+                        "Record"
+                    })
+                    .clicked()
+                {
+                    ui.ctx().memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                    self.capturing_hotkey = if local_listening {
+                        None
+                    } else {
+                        Some(HotkeyCaptureTarget::LocalSilence)
+                    };
+                }
+                let local_enter =
+                    local_resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.small_button("Set").clicked() || local_enter {
+                    let text = self.silence_local_hotkey_text.clone();
+                    if let Err(err) = self.set_silence_local_hotkey(Some(&text)) {
+                        self.hotkey_warnings.push(err);
+                    }
+                    ui.ctx().memory_mut(|m| m.surrender_focus(local_resp.id));
+                }
+                if self.config.silence_local_hotkey.is_some() && ui.small_button("Clear").clicked()
+                {
+                    let _ = self.set_silence_local_hotkey(None);
                 }
             });
 
@@ -938,8 +1082,11 @@ impl SoundboardApp {
             ui.horizontal_wrapped(|ui| {
                 for (idx, m) in matches.iter().take(8).enumerate() {
                     let mut text = format!("{} ({})", m.label, m.page_name);
-                    if let Some(hk) = &m.hotkey {
-                        text.push_str(&format!(" [{hk}]"));
+                    if let Some(hk) = &m.global_hotkey {
+                        text.push_str(&format!(" [G: {hk}]"));
+                    }
+                    if let Some(lhk) = &m.local_hotkey {
+                        text.push_str(&format!(" [L: {lhk}]"));
                     }
                     if !m.has_audio {
                         text.push_str(" [NO FILE]");
@@ -1048,21 +1195,26 @@ impl SoundboardApp {
 
                                     let button_text = match slot {
                                         Some(s) => {
-                                            let mut tags = Vec::new();
+                                            let mut tags: Vec<String> = Vec::new();
                                             if is_paused {
-                                                tags.push("PAUSED");
+                                                tags.push("PAUSED".to_string());
                                             } else if is_playing {
-                                                tags.push("PLAYING");
+                                                tags.push("PLAYING".to_string());
                                             }
                                             if s.looped {
-                                                tags.push("LOOP");
+                                                tags.push("LOOP".to_string());
                                             }
                                             if let Some(hk) = &s.hotkey {
-                                                tags.push(hk.shortcut.as_str());
+                                                tags.push(format!("G: {}", hk.shortcut));
+                                            }
+                                            if let Some(lhk) = &s.local_hotkey {
+                                                tags.push(format!("L: {}", lhk.shortcut));
                                             }
                                             match &s.audio_path {
-                                                Some(p) if !p.exists() => tags.push("MISSING"),
-                                                None => tags.push("NO FILE"),
+                                                Some(p) if !p.exists() => {
+                                                    tags.push("MISSING".to_string())
+                                                }
+                                                None => tags.push("NO FILE".to_string()),
                                                 Some(_) => {}
                                             }
                                             if tags.is_empty() {
@@ -1228,12 +1380,54 @@ impl SoundboardApp {
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Hotkey:");
+                    ui.label("Global Hotkey:");
                     ui.text_edit_singleline(&mut editor.hotkey_text);
+                    let listening = self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotGlobal);
+                    if ui
+                        .button(if listening { "Listening..." } else { "Record" })
+                        .clicked()
+                    {
+                        ui.ctx().memory_mut(|m| {
+                            if let Some(id) = m.focused() {
+                                m.surrender_focus(id);
+                            }
+                        });
+                        self.capturing_hotkey = if listening {
+                            None
+                        } else {
+                            Some(HotkeyCaptureTarget::SlotGlobal)
+                        };
+                    }
                     if ui.button("Clear").clicked() {
                         editor.hotkey_text.clear();
                     }
                 });
+
+                ui.horizontal(|ui| {
+                    ui.label("Local Hotkey:");
+                    ui.text_edit_singleline(&mut editor.local_hotkey_text);
+                    let listening = self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotLocal);
+                    if ui
+                        .button(if listening { "Listening..." } else { "Record" })
+                        .clicked()
+                    {
+                        ui.ctx().memory_mut(|m| {
+                            if let Some(id) = m.focused() {
+                                m.surrender_focus(id);
+                            }
+                        });
+                        self.capturing_hotkey = if listening {
+                            None
+                        } else {
+                            Some(HotkeyCaptureTarget::SlotLocal)
+                        };
+                    }
+                    if ui.button("Clear").clicked() {
+                        editor.local_hotkey_text.clear();
+                    }
+                });
+
+                ui.small("Supports Backspace, Insert, Delete, Numpad0..9, Numpad+, etc.");
 
                 ui.add(
                     egui::Slider::new(&mut editor.volume, 0.0..=1.0)
@@ -1326,6 +1520,11 @@ impl SoundboardApp {
         }
         if keep_open {
             self.slot_editor = Some(editor);
+        } else if matches!(
+            self.capturing_hotkey,
+            Some(HotkeyCaptureTarget::SlotGlobal | HotkeyCaptureTarget::SlotLocal)
+        ) {
+            self.capturing_hotkey = None;
         }
     }
 
@@ -1405,6 +1604,114 @@ impl SoundboardApp {
         }
     }
 
+    pub fn handle_hotkey_capture(&mut self, ctx: &egui::Context) -> bool {
+        let Some(target) = self.capturing_hotkey else {
+            return false;
+        };
+
+        let (events, current_mods) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        let mut captured: Option<String> = None;
+        let mut cancelled = false;
+
+        for event in &events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } = event
+            {
+                if *key == egui::Key::Escape
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && !modifiers.mac_cmd
+                {
+                    cancelled = true;
+                    break;
+                }
+                if let Some(formatted) = format_hotkey_from_egui(*key, *modifiers) {
+                    captured = Some(formatted);
+                    break;
+                }
+            }
+        }
+
+        if !cancelled && captured.is_none() {
+            for event in &events {
+                if let egui::Event::Text(text) = event
+                    && let Some(formatted) = format_hotkey_from_text(text, current_mods)
+                {
+                    captured = Some(formatted);
+                    break;
+                }
+            }
+        }
+
+        if cancelled {
+            self.capturing_hotkey = None;
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Ime(_)
+                    )
+                });
+            });
+            ctx.request_repaint();
+            return true;
+        }
+
+        if let Some(shortcut) = captured {
+            match target {
+                HotkeyCaptureTarget::GlobalSilence => {
+                    if let Err(err) = self.set_silence_hotkey(Some(&shortcut)) {
+                        self.hotkey_warnings.push(err);
+                    }
+                }
+                HotkeyCaptureTarget::LocalSilence => {
+                    if let Err(err) = self.set_silence_local_hotkey(Some(&shortcut)) {
+                        self.hotkey_warnings.push(err);
+                    }
+                }
+                HotkeyCaptureTarget::SlotGlobal => {
+                    if let Some(ed) = self.slot_editor.as_mut() {
+                        ed.hotkey_text = shortcut;
+                        ed.error = None;
+                    }
+                }
+                HotkeyCaptureTarget::SlotLocal => {
+                    if let Some(ed) = self.slot_editor.as_mut() {
+                        ed.local_hotkey_text = shortcut;
+                        ed.error = None;
+                    }
+                }
+            }
+            self.capturing_hotkey = None;
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Ime(_)
+                    )
+                });
+            });
+            ctx.request_repaint();
+            return true;
+        }
+
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Ime(_)
+                )
+            });
+        });
+        true
+    }
+
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         if self.page_settings.is_some() || self.slot_editor.is_some() || ctx.any_popup_open() {
             return;
@@ -1415,7 +1722,7 @@ impl SoundboardApp {
         let text_focused = ctx.text_edit_focused();
         let events = ctx.input(|i| i.events.clone());
 
-        if search_focused || !self.search_query.trim().is_empty() {
+        if search_focused || (!text_focused && !self.search_query.trim().is_empty()) {
             for event in &events {
                 if let egui::Event::Key {
                     key, pressed: true, ..
@@ -1472,10 +1779,25 @@ impl SoundboardApp {
                         && !modifiers.mac_cmd)
                 {
                     self.focus_search_requested = true;
+                    ctx.memory_mut(|m| m.request_focus(search_id));
+                    ctx.request_repaint();
                     if *key == egui::Key::Slash {
                         just_focused_by_slash = true;
                     }
                 }
+            }
+        }
+
+        let current_mods = ctx.input(|i| i.modifiers);
+        for event in &events {
+            if let egui::Event::Text(text) = event
+                && let Some(action) = self.hotkey_registry.match_local_text(text, current_mods)
+            {
+                match action {
+                    HotkeyAction::SilenceAll => self.silence_all(),
+                    HotkeyAction::PlaySlot { slot_id } => self.play_slot(&slot_id),
+                }
+                local_action_fired = true;
             }
         }
 
@@ -1486,27 +1808,59 @@ impl SoundboardApp {
         let no_shortcut_mods =
             ctx.input(|i| !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.mac_cmd);
         if no_shortcut_mods {
+            let mut typed_any = false;
             for event in &events {
-                if let egui::Event::Text(text) = event {
-                    if just_focused_by_slash && text == "/" {
-                        continue;
+                match event {
+                    egui::Event::Text(text) => {
+                        if just_focused_by_slash && text == "/" {
+                            continue;
+                        }
+                        if !text.trim().is_empty() {
+                            self.search_query.push_str(text);
+                            self.selected_search_index = 0;
+                            typed_any = true;
+                        }
                     }
-                    if !text.trim().is_empty() {
+                    egui::Event::Ime(egui::ImeEvent::Commit(text)) if !text.trim().is_empty() => {
                         self.search_query.push_str(text);
                         self.selected_search_index = 0;
-                        self.focus_search_requested = true;
+                        typed_any = true;
                     }
+                    _ => {}
                 }
+            }
+
+            if typed_any || just_focused_by_slash {
+                if typed_any {
+                    self.focus_search_requested = true;
+                    ctx.memory_mut(|m| m.request_focus(search_id));
+                    ctx.request_repaint();
+                }
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| match e {
+                        egui::Event::Text(t) => {
+                            if just_focused_by_slash && t == "/" {
+                                false
+                            } else {
+                                !typed_any || t.trim().is_empty()
+                            }
+                        }
+                        egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
+                            !typed_any || t.trim().is_empty()
+                        }
+                        _ => true,
+                    });
+                });
             }
         }
     }
-}
 
-impl eframe::App for SoundboardApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         self.poll_audio_events();
         self.poll_global_hotkeys();
-        self.handle_keyboard_shortcuts(ui.ctx());
+        if !self.handle_hotkey_capture(ui.ctx()) {
+            self.handle_keyboard_shortcuts(ui.ctx());
+        }
         if !self.playing_slots.is_empty()
             || (self.audio.is_some() && !self.devices_loaded)
             || self.hotkey_registry.has_active_global_hotkeys()
@@ -1520,6 +1874,12 @@ impl eframe::App for SoundboardApp {
         self.render_central_grid(ui);
         self.render_slot_editor_modal(ui);
         self.render_page_settings_modal(ui);
+    }
+}
+
+impl eframe::App for SoundboardApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_ui(ui);
     }
 }
 

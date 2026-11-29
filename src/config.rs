@@ -345,6 +345,7 @@ mod tests {
             },
             pages: vec![page],
             silence_hotkey: Some(HotkeyBinding::new("Escape")),
+            silence_local_hotkey: Some(HotkeyBinding::new("Backspace")),
         };
 
         save_to_path(&path, &cfg).expect("save should succeed");
