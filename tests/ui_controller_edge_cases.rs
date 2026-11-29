@@ -416,3 +416,33 @@ fn silence_all_device_selection_master_volume_and_missing_audio_path() {
     assert!((loaded.audio.master_volume - 0.45).abs() < f32::EPSILON);
     assert_eq!(controls.lock().unwrap().players.len(), 2);
 }
+
+#[test]
+fn legacy_unpositioned_slot_assign_preserves_label_and_remove_page_closes_slot_editor() {
+    let mut cfg = AppConfig::default();
+    let mut page = soundboard_kb::model::Page::new("p1", "Legacy");
+    let mut legacy_slot = soundboard_kb::model::SoundSlot::new("s1", "Legacy Label");
+    legacy_slot.position = None;
+    legacy_slot.audio_path = Some(PathBuf::from("old.wav"));
+    page.slots.push(legacy_slot);
+    cfg.pages.push(page);
+
+    let mut app = SoundboardApp::with_parts(cfg, None, None, None);
+
+    // Cell 0 resolves to the unpositioned legacy slot; assigning a new file preserves its label and pins position.
+    app.assign_audio_file_to_cell(0, 0, PathBuf::from("new.wav"));
+    assert_eq!(app.config.pages[0].slots.len(), 1);
+    assert_eq!(app.config.pages[0].slots[0].label, "Legacy Label");
+    assert_eq!(app.config.pages[0].slots[0].position, Some(0));
+    assert_eq!(
+        app.config.pages[0].slots[0].audio_path,
+        Some(PathBuf::from("new.wav"))
+    );
+
+    // Opening slot_editor on page 0 and removing page 0 closes the modal.
+    app.open_slot_editor(0, 0);
+    assert!(app.slot_editor.is_some());
+    app.remove_page(0);
+    assert!(app.slot_editor.is_none());
+    assert!(app.config.pages.is_empty());
+}
