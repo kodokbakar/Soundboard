@@ -12,18 +12,19 @@
 |---|---|
 | Name | `soundboard-KB` (`Soundboard`) |
 | Purpose | Desktop soundboard application powered by Rust with GUI, audio playback/routing, global shortcuts, file picking, and JSON configuration. |
-| Language / framework | Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`) |
-| Install dependencies | `cargo fetch` *(pending `Cargo.toml` initialization)* |
-| Build | `cargo build` *(pending `Cargo.toml` initialization)* |
-| Run all tests | `cargo test` *(pending `Cargo.toml` initialization)* |
-| Run a single test | `cargo test <test_name>` *(pending `Cargo.toml` initialization)* |
-| Lint / format | `cargo clippy --all-targets && cargo fmt --check` *(pending `Cargo.toml` initialization)* |
-| Type check / static analysis | `cargo check --all-targets` *(pending `Cargo.toml` initialization)* |
-| Default branch | `main` *(git repository not yet initialized)* |
+| Language / framework | Rust (edition 2024; `eframe` 0.37 + `egui` 0.37, `rodio` 0.23, `cpal` 0.18, `global-hotkey` 0.10, `rfd` 0.18, `serde` 1.0 + `serde_json` 1.0) |
+| Install dependencies | `cargo fetch` |
+| Build | `cargo build` |
+| Run | `cargo run` |
+| Run all tests | `cargo test` |
+| Run a single test | `cargo test <test_name>` |
+| Lint / format | `cargo clippy --all-targets -- -D warnings && cargo fmt --check` |
+| Type check / static analysis | `cargo check --all-targets` |
+| Default branch | `main` |
 | Do-not-touch paths | `target/`, `.worktrees/` |
-| Docs of record | `README.md`, `docs/LEDGER.md` |
+| Docs of record | `README.md`, `ROADMAP.md`, `docs/LEDGER.md` |
 
-> Note: Currently this repository only contains `README.md` (no `Cargo.toml`, `src/`, `tests/`, or `.git/` yet). Commands above follow standard Cargo conventions for the declared Rust stack and should be verified once `Cargo.toml` is created. Never invent a command you have not seen in the repo or run successfully.
+> Note: The repository is a modular Rust crate (`soundboard-kb`) organized into `src/main.rs`, `src/lib.rs`, `src/model.rs`, `src/config.rs`, `src/hotkey.rs`, `src/audio/`, `src/ui/`, and `tests/`. Never invent a command you have not seen in the repo or run successfully.
 
 ---
 
