@@ -1384,3 +1384,61 @@ fn headless_numpad_capture_and_local_playback_distinction() {
     poll_until(&mut app, |a| a.playing_slots.contains(&s_np1));
     assert!(!app.playing_slots.contains(&s_d1));
 }
+
+#[test]
+fn headless_numpad_origin_queue_ordering_and_end_of_frame_clear() {
+    let ctx = egui::Context::default();
+    let (audio_backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine =
+        AudioEngine::spawn_with_backend(move || audio_backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("numpad1.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("digit1.wav"));
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("numpad2.wav"));
+    app.assign_audio_file_to_cell(p0, 3, PathBuf::from("digit2.wav"));
+
+    app.config.pages[p0].slots[0].local_hotkey =
+        Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    app.config.pages[p0].slots[1].local_hotkey =
+        Some(soundboard_kb::model::HotkeyBinding::new("1"));
+    app.config.pages[p0].slots[2].local_hotkey =
+        Some(soundboard_kb::model::HotkeyBinding::new("Numpad2"));
+    app.config.pages[p0].slots[3].local_hotkey =
+        Some(soundboard_kb::model::HotkeyBinding::new("2"));
+    app.sync_hotkeys();
+
+    let s_np1 = app.config.pages[p0].slots[0].id.clone();
+    let s_d1 = app.config.pages[p0].slots[1].id.clone();
+    let s_np2 = app.config.pages[p0].slots[2].id.clone();
+    let s_d2 = app.config.pages[p0].slots[3].id.clone();
+
+    // 1. Out-of-order queue: [Num1(true), Num2(false)] when only Num2 is pressed
+    // must match Num2(false) ("2"), leaving Num1(true) unused and cleared at end of frame.
+    app.queue_key_origin_for_test(egui::Key::Num1, true);
+    app.queue_key_origin_for_test(egui::Key::Num2, false);
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num2, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    poll_until(&mut app, |a| a.playing_slots.contains(&s_d2));
+    assert!(!app.playing_slots.contains(&s_np2));
+    assert!(app.pending_key_origins_for_test.is_empty());
+
+    // 2. Stale origin from previous frame must NOT leak into the next frame.
+    app.silence_all();
+    poll_until(&mut app, |a| a.playing_slots.is_empty());
+
+    run_headless_frame(
+        &ctx,
+        &mut app,
+        vec![key_press(egui::Key::Num1, egui::Modifiers::NONE)],
+        egui::Modifiers::NONE,
+    );
+    poll_until(&mut app, |a| a.playing_slots.contains(&s_d1));
+    assert!(!app.playing_slots.contains(&s_np1));
+}

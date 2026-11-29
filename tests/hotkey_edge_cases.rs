@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+﻿use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -494,6 +494,116 @@ fn match_local_with_origin_distinguishes_numpad_and_main_keys() {
         reg.match_local_with_origin(egui::Key::Period, egui::Modifiers::NONE, false),
         Some(HotkeyAction::PlaySlot {
             slot_id: "s_period".to_string()
+        })
+    );
+}
+
+#[test]
+fn global_and_local_numpad_modifiers_and_special_numpad_keys() {
+    let (backend, state) = FakeHotkeyBackend::new();
+    let mut reg = HotkeyRegistry::with_backend(Box::new(backend));
+
+    let mut page = Page::new("p1", "Main");
+
+    let mut g_np1 = SoundSlot::new("g_np1", "Global Numpad1");
+    g_np1.hotkey = Some(HotkeyBinding::new("Numpad1"));
+    let mut g_d1 = SoundSlot::new("g_d1", "Global Digit1");
+    g_d1.hotkey = Some(HotkeyBinding::new("1"));
+
+    let mut l_ctrl_np1 = SoundSlot::new("l_ctrl_np1", "Ctrl+Numpad1");
+    l_ctrl_np1.local_hotkey = Some(HotkeyBinding::new("Ctrl+Numpad1"));
+    let mut l_ctrl_d1 = SoundSlot::new("l_ctrl_d1", "Ctrl+1");
+    l_ctrl_d1.local_hotkey = Some(HotkeyBinding::new("Ctrl+1"));
+
+    let mut l_np0 = SoundSlot::new("l_np0", "Numpad0");
+    l_np0.local_hotkey = Some(HotkeyBinding::new("Numpad0"));
+    let mut l_d0 = SoundSlot::new("l_d0", "0");
+    l_d0.local_hotkey = Some(HotkeyBinding::new("0"));
+
+    let mut l_np_sub = SoundSlot::new("l_np_sub", "NumpadSubtract");
+    l_np_sub.local_hotkey = Some(HotkeyBinding::new("NumpadSubtract"));
+    let mut l_minus = SoundSlot::new("l_minus", "Minus");
+    l_minus.local_hotkey = Some(HotkeyBinding::new("Minus"));
+
+    let mut l_np_ent = SoundSlot::new("l_np_ent", "NumpadEnter");
+    l_np_ent.local_hotkey = Some(HotkeyBinding::new("NumpadEnter"));
+    let mut l_enter = SoundSlot::new("l_enter", "Enter");
+    l_enter.local_hotkey = Some(HotkeyBinding::new("Enter"));
+
+    let mut l_np_mul = SoundSlot::new("l_np_mul", "NumpadMultiply");
+    l_np_mul.local_hotkey = Some(HotkeyBinding::new("NumpadMultiply"));
+
+    page.slots = vec![
+        g_np1, g_d1, l_ctrl_np1, l_ctrl_d1, l_np0, l_d0, l_np_sub, l_minus, l_np_ent, l_enter,
+        l_np_mul,
+    ];
+
+    let cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let warnings = reg.sync_with_config(&cfg);
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+    {
+        let s = state.borrow();
+        assert!(s.registered.iter().any(|hk| hk.key == Code::Numpad1));
+        assert!(s.registered.iter().any(|hk| hk.key == Code::Digit1));
+    }
+
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Num1, egui::Modifiers::CTRL, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_ctrl_np1".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Num1, egui::Modifiers::CTRL, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_ctrl_d1".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Num0, egui::Modifiers::NONE, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_np0".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Num0, egui::Modifiers::NONE, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_d0".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Minus, egui::Modifiers::NONE, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_np_sub".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Minus, egui::Modifiers::NONE, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_minus".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Enter, egui::Modifiers::NONE, true),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_np_ent".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_with_origin(egui::Key::Enter, egui::Modifiers::NONE, false),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_enter".to_string()
+        })
+    );
+    assert_eq!(
+        reg.match_local_text("*", egui::Modifiers::NONE),
+        Some(HotkeyAction::PlaySlot {
+            slot_id: "l_np_mul".to_string()
         })
     );
 }
