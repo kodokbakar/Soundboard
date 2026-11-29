@@ -20,7 +20,7 @@
 | `fix-phase4-ux` | Fix Phase 4 Global/Local Hotkey separation, Ctrl+F/click-only Quick Search trigger, and Backspace/Ins/Del/Numpad capture | `integrator` | `main` (merged `fix/phase4-hotkey-search-ui`) | `DONE` | Merged `7c3372d` → `b1deee7`; `tester` PASS (65 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-5` | Phase 5 — Advanced Audio Routing (v0.5) | `integrator` | `main` (merged `feat/phase5-audio-routing`) | `DONE` | Merged `23bd0f6` → `177ba38`; `tester` PASS (75 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `fix-numpad-distinction` | Distinguish Numpad keys (e.g. Numpad1) from main-keyboard keys (e.g. 1) in capture and local/global hotkeys | `integrator` | `main` (merged `fix/numpad-key-distinction`) | `DONE` | Merged `2031887` → `775646e`; `tester` PASS (81 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
-| `phase-5.1` | Phase 5.1 — Modular Refactoring & Maintainability Split (`src/audio/` & `src/ui/`) | `planner` | `refactor/phase5-1-modular-split` / `../soundboard-KB-wt/phase5-1-modular-split` | `WIP` | Planning exact module split for `src/audio/` and `src/ui/` preserving public APIs and behavior |
+| `phase-5.1` | Phase 5.1 — Modular Refactoring & Maintainability Split (`src/audio/` & `src/ui/`) | `developer` / `tester` / `reviewer` | `refactor/phase5-1-modular-split` / `../soundboard-KB-wt/phase5-1-modular-split` | `WIP` | Commit `957aee0`: `tester` PASS (81 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
