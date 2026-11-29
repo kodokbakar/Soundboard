@@ -840,3 +840,61 @@ fn passthrough_lifecycle_reattaches_on_configure_outputs_and_reports_async_error
         } if msg == "mic disconnected"
     )));
 }
+
+#[test]
+fn multi_output_natural_completion_waits_for_all_players() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers", "Virtual Cable"]);
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("Speakers".to_string()),
+            extra_output_devices: vec!["Virtual Cable".to_string()],
+            ..Default::default()
+        },
+    );
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+
+    engine
+        .send(AudioCommand::Play {
+            slot_id: "s1".to_string(),
+            path: PathBuf::from("multi.wav"),
+            volume: 1.0,
+            looped: false,
+        })
+        .unwrap();
+    let _ = recv_until(
+        &engine,
+        |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s1"),
+    );
+
+    let (p0, p1) = {
+        let guard = controls.lock().unwrap();
+        assert_eq!(guard.players.len(), 2);
+        (guard.players[0].1.clone(), guard.players[1].1.clone())
+    };
+
+    // Only the first output finishes: PlaybackStopped must NOT be emitted yet.
+    p0.state.lock().unwrap().empty = true;
+    engine.send(AudioCommand::RefreshDevices).unwrap();
+    let mid_evs = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+    assert!(
+        !mid_evs
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::PlaybackStopped { .. }))
+    );
+
+    // Once all outputs finish, PlaybackStopped is emitted.
+    p1.state.lock().unwrap().empty = true;
+    let done_evs = recv_until(
+        &engine,
+        |ev| matches!(ev, AudioEvent::PlaybackStopped { slot_id } if slot_id == "s1"),
+    );
+    assert!(done_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::PlaybackStopped { slot_id } if slot_id == "s1"
+    )));
+}

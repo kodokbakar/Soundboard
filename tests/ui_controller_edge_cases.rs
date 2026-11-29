@@ -1173,3 +1173,40 @@ fn phase5_routing_controller_and_headless_routing_window() {
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     assert!(app.routing_window_open);
 }
+
+#[test]
+fn select_extra_output_as_primary_normalizes_it_out_of_extras() {
+    let dir = TempDirGuard::new("primary-dedup");
+    let cfg_path = dir.path.join("config.json");
+    let (backend, _) = MockBackend::new(vec!["Speakers", "Virtual Cable"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(cfg_path.clone()),
+        None,
+        Some(engine),
+    );
+
+    poll_until(&mut app, |a| a.devices_loaded);
+    app.toggle_extra_output_device("Virtual Cable");
+    poll_until(&mut app, |a| a.active_output_devices.len() == 2);
+    assert_eq!(
+        app.config.audio.extra_output_devices,
+        vec!["Virtual Cable".to_string()]
+    );
+
+    // Selecting "Virtual Cable" as primary must remove it from extra_output_devices.
+    app.select_output_device(Some("Virtual Cable".to_string()));
+    assert_eq!(
+        app.config.audio.output_device.as_deref(),
+        Some("Virtual Cable")
+    );
+    assert!(app.config.audio.extra_output_devices.is_empty());
+
+    poll_until(&mut app, |a| {
+        a.active_output_devices == vec!["Virtual Cable".to_string()]
+    });
+    let saved = load_from_path(&cfg_path).expect("load saved config");
+    assert_eq!(saved.audio.output_device.as_deref(), Some("Virtual Cable"));
+    assert!(saved.audio.extra_output_devices.is_empty());
+}
