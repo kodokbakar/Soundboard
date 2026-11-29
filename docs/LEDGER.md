@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Fixing Phase 4 UX & Hotkey/Search Separation (`fix/phase4-hotkey-search-ui`) after `cargo run` feedback.
+- **Current Objective**: Phase 4 (`v0.4`) + UX/Hotkey/Search fixes (`fix-phase4-ux`) complete on `main`. Ready for Phase 5 planning/implementation when requested.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -17,7 +17,7 @@
 | `phase-2` | Phase 2 — Core Audio Engine & Output Selection (v0.2) | `integrator` | `main` (merged `feat/phase2-audio-engine`) | `DONE` | Merged `47a6b75` → `b95fa50`; `tester` PASS (33 tests), `reviewer` APPROVE; `fmt`/`clippy`/`test`/`build` pass on `main` |
 | `phase-3` | Phase 3 — Basic Soundboard UI & Grid Management (v0.3 — Alpha) | `integrator` | `main` (merged `feat/phase3-ui-grid`) | `DONE` | Merged `c3c1230` → `14c596d`; `tester` PASS (45 tests), `reviewer` APPROVE; `fmt`/`clippy`/`test`/`build` pass on `main` |
 | `phase-4` | Phase 4 — Global/Local Hotkeys & Quick Search (v0.4) | `integrator` | `main` (merged `feat/phase4-hotkeys-search`) | `DONE` | Merged `85feb65` → `597ec06`; `tester` PASS (57 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
-| `fix-phase4-ux` | Fix Phase 4 Global/Local Hotkey separation, Ctrl+F/click-only Quick Search trigger, and Backspace/Ins/Del/Numpad capture | `developer` / `tester` / `reviewer` | `fix/phase4-hotkey-search-ui` / `../soundboard-KB-wt/phase4-hotkey-search-fix` | `WIP` | Commits `a0ad580`..`7c3372d`: `tester` PASS (65 tests), `reviewer` APPROVE; awaiting human approval to merge via `integrator` |
+| `fix-phase4-ux` | Fix Phase 4 Global/Local Hotkey separation, Ctrl+F/click-only Quick Search trigger, and Backspace/Ins/Del/Numpad capture | `integrator` | `main` (merged `fix/phase4-hotkey-search-ui`) | `DONE` | Merged `7c3372d` → `b1deee7`; `tester` PASS (65 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
