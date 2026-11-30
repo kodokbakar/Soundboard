@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phase 0–6 (`v0.1`–`v0.8` Beta) are `DONE` on `main`. Ready for Phase 7 (`v1.0.0`) when requested.
+- **Current Objective**: Phase 0–6 (`v0.1`–`v0.8` Beta) are `DONE` on `main`. Next up: **Phase 6.1 — Material 3 Expressive UI Redesign** (design spec saved in `Soundboard-App.figcraft`, plan recorded in `ROADMAP.md`), followed by Phase 7 (`v1.0.0`).
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -23,6 +23,7 @@
 | `phase-5.1` | Phase 5.1 — Modular Refactoring & Maintainability Split (`src/audio/` & `src/ui/`) | `integrator` | `main` (merged `refactor/phase5-1-modular-split`) | `DONE` | Merged `957aee0` → `974def8`; `tester` PASS (81 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `sync-agents-md` | Align `AGENTS.md` §1 Project Profile with current Rust codebase state on `main` (explicit human authorization) | `developer` | `main` (direct commit) | `DONE` | Commit `fee94d4`; `fmt`/`check`/`clippy -D warnings`/`test` (81 passed)/`build` pass on `main` |
 | `phase-6` | Phase 6 — Portability, UX Polish & Extensibility (v0.8 — Beta) | `integrator` | `main` (merged `feat/phase6-portability-ux`) | `DONE` | Merged `4fa8be9` → `6a7540a`; `tester` PASS (93 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
+| `phase-6.1-roadmap` | Document explicit Phase 6.1 Material 3 Expressive UI Redesign spec (Variant A top bar, Teal palette, Dark/Light/System) in `ROADMAP.md` | `integrator` | `main` (merged `docs/phase6-1-roadmap`) | `DONE` | Merged `b21e9e4` → `c1e9f87`; `ROADMAP.md` updated on `main`; FigCraft spec saved (`Soundboard-App.figcraft`) |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
@@ -31,6 +32,7 @@ Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 | Ref | Decision / Reason |
 | --- | --- |
 | `init-git` | Initialized Git repository on default branch `main` (`159f2e4`). |
+| `phase-6.1-design` | Phase 6.1 UI redesign uses Material 3 Expressive Teal seed palette, `Dark` + `Light` + `System` theme support, and **Top Bar Variant A** (single-row bar + Config popover for Global/Local Silence hotkeys & Export/Import), specified in `C:\Users\ASUS\Documents\figcraft\Soundboard-App.figcraft`. |
 
 ## Rules
 - Read this ledger before starting or resuming work.

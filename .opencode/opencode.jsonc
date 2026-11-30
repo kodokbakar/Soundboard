@@ -1,6 +1,27 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "orchestrator",
+  "mcp": {
+      "timeout": {
+        "startup": 45000,
+        "catalog": 45000,
+        "execution": 360000
+      },
+      "servers": {
+        "figcraft": {
+          "type": "local",
+          "command": [
+            "C:\\Users\\ASUS\\AppData\\Local\\Programs\\ArtCraft\\FigCraft\\figcraft-cli.exe",
+            "mcp",
+            "--attach",
+            "47800",
+            "--timeout",
+            "300"
+          ],
+          "protocol": "legacy"
+        }
+      }
+    },
   "agent": {
     "orchestrator": {
       "mode": "primary",
