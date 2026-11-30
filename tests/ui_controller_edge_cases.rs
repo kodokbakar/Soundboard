@@ -2983,3 +2983,93 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
         );
     }
 }
+
+#[test]
+fn phase6_1_round11_modals_keep_fixed_width_across_frames() {
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+
+    let try_measure_modal_width = |shapes: &[egui::epaint::ClippedShape]| -> Option<f32> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.corner_radius == egui::CornerRadius::same(28)
+                        && r.rect.width() > 300.0 =>
+                {
+                    Some(r.rect.width())
+                }
+                _ => None,
+            })
+            .next_back()
+    };
+
+    // 1. Edit Sound Slot must stay bounded near ~480px across 20 consecutive frames.
+    let slot_widths: Vec<Option<f32>> = {
+        let dir = TempDirGuard::new("phase6-1-round11-slot-width");
+        let cfg_path = dir.path.join("config.json");
+        let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+        let p0 = app.add_page(Some("Main"));
+        app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
+        app.open_slot_editor(p0, 0);
+
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(desktop),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            widths.push(try_measure_modal_width(&out.shapes));
+        }
+        widths
+    };
+
+    // 2. Audio Routing & Passthrough (with 8 devices / active vertical scrollbar) must stay bounded near ~460px across 20 consecutive frames.
+    let routing_widths: Vec<Option<f32>> = {
+        let dir = TempDirGuard::new("phase6-1-round11-routing-width");
+        let cfg_path = dir.path.join("config.json");
+        let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+        let _ = app.add_page(Some("Main"));
+        app.available_devices = (1..=8).map(|i| format!("Output Device {i}")).collect();
+        app.routing_window_open = true;
+
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(desktop),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            widths.push(try_measure_modal_width(&out.shapes));
+        }
+        widths
+    };
+
+    let slot_w2 = slot_widths[1].expect("missing Edit Sound Slot modal_frame rect on frame 2");
+    let slot_w20 = slot_widths[19].expect("missing Edit Sound Slot modal_frame rect on frame 20");
+    let routing_w2 =
+        routing_widths[1].expect("missing Audio Routing & Passthrough modal_frame rect on frame 2");
+    let routing_w20 = routing_widths[19]
+        .expect("missing Audio Routing & Passthrough modal_frame rect on frame 20");
+
+    let mut failures = Vec::new();
+    if slot_w20 > 500.0 || (slot_w20 - slot_w2).abs() > 1.0 {
+        failures.push(format!(
+            "Edit Sound Slot expanded across frames: frame2={slot_w2}, frame20={slot_w20}; widths={slot_widths:?}"
+        ));
+    }
+    if routing_w20 > 480.0 || (routing_w20 - routing_w2).abs() > 1.0 {
+        failures.push(format!(
+            "Audio Routing & Passthrough expanded across frames: frame2={routing_w2}, frame20={routing_w20}; widths={routing_widths:?}"
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
