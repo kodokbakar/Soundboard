@@ -1,4 +1,4 @@
-﻿use std::fs;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2228,4 +2228,162 @@ fn phase6_1_round4_grid_cells_uniform_size_and_strict_row_col_alignment() {
             );
         }
     }
+}
+
+#[test]
+fn phase6_1_round5_uniform_top_bar_heights_and_stable_unclipped_pad_chips() {
+    let dir = TempDirGuard::new("phase6-1-round5-topbar-chips");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let mut cfg = AppConfig::default();
+    cfg.audio.output_device =
+        Some("Speakers (Very Long USB Audio Interface Device Name That Must Truncate)".to_string());
+    let mut app = SoundboardApp::with_parts(cfg, Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    if let Some(s0) = app.config.pages[p0].slots.get_mut(0) {
+        s0.looped = true;
+        s0.stop_others_on_play = true;
+        s0.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    }
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let find_text_and_pill = |shapes: &[egui::epaint::ClippedShape],
+                              needle: &str|
+     -> (egui::Pos2, egui::Rect, egui::Rect) {
+        let (text_pos, text_rect, clip) = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text().contains(needle) => Some((
+                    t.pos,
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                    cs.clip_rect,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text shape containing '{needle}'"));
+
+        let pill_rect = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(text_pos)
+                        && (r.rect.height() - 34.0).abs() <= 0.5
+                        && r.rect.width() < 400.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("missing 34px pill rect for '{needle}'"));
+
+        (text_pos, text_rect, clip.intersect(pill_rect))
+    };
+
+    // Warm up one frame so Panel::top settles, then render idle frame.
+    let mut warm_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    warm_out.textures_delta.clear();
+
+    // 1. Render idle frame and verify all top bar controls are 34px tall and vertically aligned.
+    let mut idle_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let idle_shapes = std::mem::take(&mut idle_out.shapes);
+    idle_out.textures_delta.clear();
+
+    let mut centers = Vec::new();
+    for needle in [
+        "Silence",
+        "Out: ",
+        "Routing",
+        "Search (Ctrl+F)",
+        "Config",
+        "System",
+    ] {
+        let (_, _, pill_rect) = find_text_and_pill(&idle_shapes, needle);
+        assert!(
+            (pill_rect.height() - 34.0).abs() <= 0.5,
+            "top bar pill '{needle}' height {} != 34.0",
+            pill_rect.height()
+        );
+        centers.push((needle, pill_rect.center().y));
+    }
+    let ref_y = centers[0].1;
+    for (needle, cy) in &centers {
+        assert!(
+            (cy - ref_y).abs() <= 0.5,
+            "top bar pill '{needle}' center.y {cy} differs from Silence center.y {ref_y}"
+        );
+    }
+
+    // 2. Locate STOP OTHERS and G: Numpad1 chips in idle state and verify unclipped.
+    let find_chip =
+        |shapes: &[egui::epaint::ClippedShape], label: &str| -> (egui::Rect, egui::Rect) {
+            shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                        let text_rect = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            cs.clip_rect.contains_rect(text_rect),
+                            "chip '{label}' text_rect {:?} clipped by {:?}",
+                            text_rect,
+                            cs.clip_rect
+                        );
+                        Some((text_rect, cs.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing chip '{label}'"))
+        };
+
+    let (idle_stop_others, _) = find_chip(&idle_shapes, "STOP OTHERS");
+    let (idle_hotkey, _) = find_chip(&idle_shapes, "G: Numpad1");
+
+    // 3. Switch pad to playing state and verify STOP OTHERS & G: Numpad1 do not shift or clip.
+    app.playing_slots.insert(s0_id);
+    let mut play_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let play_shapes = std::mem::take(&mut play_out.shapes);
+    play_out.textures_delta.clear();
+
+    let (play_stop_others, _) = find_chip(&play_shapes, "STOP OTHERS");
+    let (play_hotkey, _) = find_chip(&play_shapes, "G: Numpad1");
+    let (_, _) = find_chip(&play_shapes, "PLAYING");
+
+    assert!(
+        (idle_stop_others.min.x - play_stop_others.min.x).abs() <= 0.5
+            && (idle_stop_others.min.y - play_stop_others.min.y).abs() <= 0.5,
+        "STOP OTHERS shifted from {:?} to {:?}",
+        idle_stop_others,
+        play_stop_others
+    );
+    assert!(
+        (idle_hotkey.min.x - play_hotkey.min.x).abs() <= 0.5
+            && (idle_hotkey.min.y - play_hotkey.min.y).abs() <= 0.5,
+        "G: Numpad1 shifted from {:?} to {:?}",
+        idle_hotkey,
+        play_hotkey
+    );
 }

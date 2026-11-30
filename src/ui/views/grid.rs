@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui;
 
@@ -6,29 +7,52 @@ use crate::model::resolve_page_grid;
 use crate::ui::SoundboardApp;
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{
-    self, M3Palette, SHAPE_MD, SHAPE_PAD_IDLE, SHAPE_PILL, SHAPE_XL, TYPE_BODY_MD,
-    TYPE_HEADLINE_SM, TYPE_LABEL_SM, TYPE_TITLE_LG,
+    self, M3Palette, SHAPE_MD, SHAPE_PAD_IDLE, SHAPE_XL, TYPE_BODY_MD, TYPE_HEADLINE_SM,
+    TYPE_LABEL_SM, TYPE_TITLE_LG,
 };
 
-enum PadChip {
-    Static {
-        text: String,
-        fill: egui::Color32,
-        fg: egui::Color32,
-        width: f32,
-    },
-    Relink {
-        slot_id: String,
-        width: f32,
-    },
+struct ChipLayout {
+    galley: Arc<egui::Galley>,
+    fill: egui::Color32,
+    fg: egui::Color32,
+    width: f32,
 }
 
-impl PadChip {
-    fn width(&self) -> f32 {
-        match self {
-            Self::Static { width, .. } | Self::Relink { width, .. } => *width,
-        }
+fn layout_pad_chip(
+    painter: &egui::Painter,
+    text: &str,
+    fill: egui::Color32,
+    fg: egui::Color32,
+) -> ChipLayout {
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(TYPE_LABEL_SM),
+        fg,
+    );
+    let width = galley.size().x + 16.0;
+    ChipLayout {
+        galley,
+        fill,
+        fg,
+        width,
     }
+}
+
+fn paint_pad_chip_at(painter: &egui::Painter, pos: egui::Pos2, chip: ChipLayout) -> egui::Rect {
+    let rect = egui::Rect::from_min_size(pos, egui::vec2(chip.width, 20.0));
+    painter.rect(
+        rect,
+        10.0,
+        chip.fill,
+        egui::Stroke::NONE,
+        egui::StrokeKind::Inside,
+    );
+    let text_pos = egui::pos2(
+        rect.left() + 8.0,
+        rect.center().y - chip.galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, chip.galley, chip.fg);
+    rect
 }
 
 impl SoundboardApp {
@@ -113,7 +137,11 @@ impl SoundboardApp {
                 let rows_f = f32::from(page.rows.max(1));
                 let cell_w = (((avail.x - 1.0) - gap * (cols_f - 1.0)) / cols_f).max(150.0);
                 let cell_h = (((avail.y - 1.0) - gap * (rows_f - 1.0)) / rows_f).max(110.0);
-                let pad_margin = 16.0_f32;
+                let pad_margin = if cell_h < 130.0 || cell_w < 170.0 {
+                    10.0_f32
+                } else {
+                    14.0_f32
+                };
 
                 enum GridAction {
                     Play(String),
@@ -264,147 +292,29 @@ impl SoundboardApp {
 
                                     let card_resp;
                                     if let Some(s) = slot {
-                                        let mut chips: Vec<PadChip> = Vec::new();
-                                        let measure = |text: &str, pad: f32| -> f32 {
-                                            let g = ui.painter().layout_no_wrap(
-                                                text.to_string(),
-                                                egui::FontId::proportional(TYPE_LABEL_SM),
-                                                card_fg,
-                                            );
-                                            g.size().x + pad
-                                        };
-
-                                        if is_paused {
-                                            chips.push(PadChip::Static {
-                                                width: measure("PAUSED", 16.0),
-                                                text: "PAUSED".to_string(),
-                                                fill: palette.tertiary,
-                                                fg: palette.on_tertiary,
-                                            });
-                                        } else if is_playing {
-                                            chips.push(PadChip::Static {
-                                                width: measure("PLAYING", 16.0),
-                                                text: "PLAYING".to_string(),
-                                                fill: palette.primary,
-                                                fg: palette.on_primary,
-                                            });
-                                        }
-                                        match &s.audio_path {
-                                            Some(p) if !p.exists() => {
-                                                chips.push(PadChip::Static {
-                                                    width: measure("MISSING", 16.0),
-                                                    text: "MISSING".to_string(),
-                                                    fill: palette.error,
-                                                    fg: palette.on_error,
-                                                });
-                                                chips.push(PadChip::Relink {
-                                                    slot_id: s.id.clone(),
-                                                    width: measure("RELINK", 20.0),
-                                                });
-                                            }
-                                            None => {
-                                                chips.push(PadChip::Static {
-                                                    width: measure("NO FILE", 16.0),
-                                                    text: "NO FILE".to_string(),
-                                                    fill: palette.warning_container,
-                                                    fg: palette.on_warning_container,
-                                                });
-                                            }
-                                            Some(_) => {}
-                                        }
-                                        if s.looped {
-                                            chips.push(PadChip::Static {
-                                                width: measure("LOOP", 16.0),
-                                                text: "LOOP".to_string(),
-                                                fill: chip_bg,
-                                                fg: card_fg,
-                                            });
-                                        }
-                                        if s.stop_others_on_play {
-                                            chips.push(PadChip::Static {
-                                                width: measure("STOP OTHERS", 16.0),
-                                                text: "STOP OTHERS".to_string(),
-                                                fill: chip_bg,
-                                                fg: card_fg,
-                                            });
-                                        }
-                                        if let Some(hk) = &s.hotkey {
-                                            let text = format!("G: {}", hk.shortcut);
-                                            chips.push(PadChip::Static {
-                                                width: measure(&text, 16.0),
-                                                text,
-                                                fill: chip_bg,
-                                                fg: card_fg,
-                                            });
-                                        }
-                                        if let Some(lhk) = &s.local_hotkey {
-                                            let text = format!("L: {}", lhk.shortcut);
-                                            chips.push(PadChip::Static {
-                                                width: measure(&text, 16.0),
-                                                text,
-                                                fill: chip_bg,
-                                                fg: card_fg,
-                                            });
-                                        }
-
-                                        let controls_w = if is_playing { 64.0 } else { 0.0 };
-                                        let chips_max_w = if is_playing {
-                                            (inner_w - controls_w - 8.0).max(40.0)
-                                        } else {
-                                            inner_w
-                                        };
-
-                                        let chip_gap = 5.0_f32;
-                                        let mut chip_rows: Vec<Vec<PadChip>> = Vec::new();
-                                        let mut current_row: Vec<PadChip> = Vec::new();
-                                        let mut current_w = 0.0_f32;
-                                        for chip in chips {
-                                            let cw = chip.width();
-                                            let needed = if current_row.is_empty() {
-                                                cw
-                                            } else {
-                                                current_w + chip_gap + cw
-                                            };
-                                            if !current_row.is_empty() && needed > chips_max_w {
-                                                chip_rows.push(current_row);
-                                                current_row = vec![chip];
-                                                current_w = cw;
-                                            } else {
-                                                current_row.push(chip);
-                                                current_w = needed;
-                                            }
-                                        }
-                                        if !current_row.is_empty() {
-                                            chip_rows.push(current_row);
-                                        }
-
-                                        let chips_top_y = if chip_rows.is_empty() {
-                                            inner_rect.bottom()
-                                        } else {
-                                            (inner_rect.bottom()
-                                                - (chip_rows.len() as f32 * 22.0 - 2.0))
-                                                .max(inner_rect.top() + 44.0)
-                                        };
-
                                         let edit_btn_size = egui::vec2(28.0, 24.0);
                                         let text_max_w =
                                             (inner_w - edit_btn_size.x - 8.0).max(40.0);
+                                        let footer_top_y = inner_rect.bottom() - 24.0;
                                         let top_rect = egui::Rect::from_min_max(
                                             inner_rect.min,
                                             egui::pos2(
                                                 inner_rect.left() + text_max_w,
-                                                (chips_top_y - 6.0).max(inner_rect.top() + 28.0),
+                                                (footer_top_y - 4.0).max(inner_rect.top() + 36.0),
                                             ),
                                         );
 
                                         let mut top_ui =
                                             ui.new_child(egui::UiBuilder::new().max_rect(top_rect));
                                         top_ui.set_clip_rect(top_rect.intersect(ui.clip_rect()));
-                                        top_ui.label(
-                                            egui::RichText::new(&s.label)
-                                                .size(TYPE_TITLE_LG)
-                                                .strong()
-                                                .color(card_fg),
+                                        top_ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&s.label)
+                                                    .size(TYPE_TITLE_LG)
+                                                    .strong()
+                                                    .color(card_fg),
+                                            )
+                                            .truncate(),
                                         );
                                         top_ui.add_space(4.0);
                                         let subtitle = self.slot_subtitle(s);
@@ -416,6 +326,7 @@ impl SoundboardApp {
                                             )
                                             .truncate(),
                                         );
+                                        let top_content_bottom = top_ui.cursor().min.y;
 
                                         // Register full-card click target AFTER non-interactive labels, BEFORE child buttons.
                                         card_resp =
@@ -445,66 +356,181 @@ impl SoundboardApp {
                                             action = Some(GridAction::OpenEditor(cell_idx));
                                         }
 
-                                        if !chip_rows.is_empty() {
-                                            let chips_rect = egui::Rect::from_min_max(
-                                                egui::pos2(inner_rect.left(), chips_top_y),
-                                                egui::pos2(
-                                                    inner_rect.left() + chips_max_w,
-                                                    inner_rect.bottom(),
-                                                ),
+                                        // Metadata chips zone: fixed below subtitle, full inner_w, independent of playback state.
+                                        let mut meta_chips: Vec<ChipLayout> = Vec::new();
+                                        if s.looped {
+                                            meta_chips.push(layout_pad_chip(
+                                                ui.painter(),
+                                                "LOOP",
+                                                chip_bg,
+                                                card_fg,
+                                            ));
+                                        }
+                                        if s.stop_others_on_play {
+                                            meta_chips.push(layout_pad_chip(
+                                                ui.painter(),
+                                                "STOP OTHERS",
+                                                chip_bg,
+                                                card_fg,
+                                            ));
+                                        }
+                                        if let Some(hk) = &s.hotkey {
+                                            meta_chips.push(layout_pad_chip(
+                                                ui.painter(),
+                                                &format!("G: {}", hk.shortcut),
+                                                chip_bg,
+                                                card_fg,
+                                            ));
+                                        }
+                                        if let Some(lhk) = &s.local_hotkey {
+                                            meta_chips.push(layout_pad_chip(
+                                                ui.painter(),
+                                                &format!("L: {}", lhk.shortcut),
+                                                chip_bg,
+                                                card_fg,
+                                            ));
+                                        }
+
+                                        if !meta_chips.is_empty() && ui.is_rect_visible(card_rect) {
+                                            let chip_gap = 5.0_f32;
+                                            let row_h = 24.0_f32;
+                                            let mut meta_rows: Vec<Vec<ChipLayout>> = Vec::new();
+                                            let mut cur_row: Vec<ChipLayout> = Vec::new();
+                                            let mut cur_w = 0.0_f32;
+                                            for chip in meta_chips {
+                                                let needed = if cur_row.is_empty() {
+                                                    chip.width
+                                                } else {
+                                                    cur_w + chip_gap + chip.width
+                                                };
+                                                if !cur_row.is_empty() && needed > inner_w {
+                                                    meta_rows.push(cur_row);
+                                                    cur_w = chip.width;
+                                                    cur_row = vec![chip];
+                                                } else {
+                                                    cur_w = needed;
+                                                    cur_row.push(chip);
+                                                }
+                                            }
+                                            if !cur_row.is_empty() {
+                                                meta_rows.push(cur_row);
+                                            }
+
+                                            let meta_top_y = top_content_bottom + 8.0;
+                                            for (row_idx, chip_row) in
+                                                meta_rows.into_iter().enumerate()
+                                            {
+                                                let y = meta_top_y + row_idx as f32 * row_h;
+                                                if y + 20.0 > footer_top_y - 2.0 {
+                                                    break;
+                                                }
+                                                let mut x = inner_rect.left();
+                                                for chip in chip_row {
+                                                    let w = chip.width;
+                                                    paint_pad_chip_at(
+                                                        ui.painter(),
+                                                        egui::pos2(x, y),
+                                                        chip,
+                                                    );
+                                                    x += w + chip_gap;
+                                                }
+                                            }
+                                        }
+
+                                        // Bottom-left status / missing / no-file footer.
+                                        let footer_chip_y = inner_rect.bottom() - 22.0;
+                                        let footer_left_x = inner_rect.left();
+                                        if is_paused {
+                                            let chip = layout_pad_chip(
+                                                ui.painter(),
+                                                "PAUSED",
+                                                palette.tertiary,
+                                                palette.on_tertiary,
                                             );
-                                            let mut chips_ui = ui.new_child(
-                                                egui::UiBuilder::new().max_rect(chips_rect),
+                                            paint_pad_chip_at(
+                                                ui.painter(),
+                                                egui::pos2(footer_left_x, footer_chip_y),
+                                                chip,
                                             );
-                                            chips_ui.set_clip_rect(
-                                                chips_rect.intersect(ui.clip_rect()),
+                                        } else if is_playing {
+                                            let chip = layout_pad_chip(
+                                                ui.painter(),
+                                                "PLAYING",
+                                                palette.primary,
+                                                palette.on_primary,
                                             );
-                                            chips_ui.spacing_mut().item_spacing =
-                                                egui::vec2(chip_gap, 4.0);
-                                            for chip_row in chip_rows {
-                                                chips_ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = chip_gap;
-                                                    for chip in chip_row {
-                                                        match chip {
-                                                            PadChip::Static {
-                                                                text,
-                                                                fill,
-                                                                fg,
-                                                                ..
-                                                            } => {
-                                                                theme::pill_chip(
-                                                                    ui, &text, fill, fg,
-                                                                );
-                                                            }
-                                                            PadChip::Relink { slot_id, .. } => {
-                                                                if pad_action_btn(
-                                                                    ui,
-                                                                    "RELINK",
-                                                                    palette
-                                                                        .surface_container_lowest,
-                                                                    palette.on_surface,
-                                                                )
-                                                                .clicked()
-                                                                {
-                                                                    child_clicked = true;
-                                                                    if let Some(path) =
-                                                                        Self::pick_audio_file()
-                                                                    {
-                                                                        action = Some(
-                                                                            GridAction::RelinkSlot(
-                                                                                slot_id, path,
-                                                                            ),
-                                                                        );
-                                                                    }
-                                                                }
+                                            paint_pad_chip_at(
+                                                ui.painter(),
+                                                egui::pos2(footer_left_x, footer_chip_y),
+                                                chip,
+                                            );
+                                        } else {
+                                            match &s.audio_path {
+                                                Some(p) if !p.exists() => {
+                                                    let missing = layout_pad_chip(
+                                                        ui.painter(),
+                                                        "MISSING",
+                                                        palette.error,
+                                                        palette.on_error,
+                                                    );
+                                                    let missing_w = missing.width;
+                                                    paint_pad_chip_at(
+                                                        ui.painter(),
+                                                        egui::pos2(footer_left_x, footer_chip_y),
+                                                        missing,
+                                                    );
+                                                    let relink_x = footer_left_x + missing_w + 5.0;
+                                                    let relink_max_w =
+                                                        (inner_rect.right() - relink_x).max(0.0);
+                                                    if relink_max_w >= 48.0 {
+                                                        let relink_rect = egui::Rect::from_min_size(
+                                                            egui::pos2(relink_x, footer_chip_y),
+                                                            egui::vec2(relink_max_w, 20.0),
+                                                        );
+                                                        let mut relink_ui = ui.new_child(
+                                                            egui::UiBuilder::new()
+                                                                .max_rect(relink_rect),
+                                                        );
+                                                        if pad_action_chip_btn(
+                                                            &mut relink_ui,
+                                                            "RELINK",
+                                                            palette.surface_container_lowest,
+                                                            palette.on_surface,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            child_clicked = true;
+                                                            if let Some(path) =
+                                                                Self::pick_audio_file()
+                                                            {
+                                                                action =
+                                                                    Some(GridAction::RelinkSlot(
+                                                                        s.id.clone(),
+                                                                        path,
+                                                                    ));
                                                             }
                                                         }
                                                     }
-                                                });
+                                                }
+                                                None => {
+                                                    let chip = layout_pad_chip(
+                                                        ui.painter(),
+                                                        "NO FILE",
+                                                        palette.warning_container,
+                                                        palette.on_warning_container,
+                                                    );
+                                                    paint_pad_chip_at(
+                                                        ui.painter(),
+                                                        egui::pos2(footer_left_x, footer_chip_y),
+                                                        chip,
+                                                    );
+                                                }
+                                                Some(_) => {}
                                             }
                                         }
 
                                         if is_playing {
+                                            let controls_w = 64.0_f32;
                                             let controls_rect = egui::Rect::from_min_size(
                                                 egui::pos2(
                                                     inner_rect.right() - controls_w,
@@ -692,17 +718,34 @@ impl SoundboardApp {
     }
 }
 
-fn pad_action_btn(
+fn pad_action_chip_btn(
     ui: &mut egui::Ui,
     label: &str,
     fill: egui::Color32,
     fg: egui::Color32,
 ) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(label).size(TYPE_LABEL_SM).color(fg))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(egui::CornerRadius::same(SHAPE_PILL))
-            .min_size(egui::vec2(0.0, 20.0)),
-    )
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(TYPE_LABEL_SM),
+        fg,
+    );
+    let w = galley.size().x + 16.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let active_fill = if resp.hovered() {
+            fill.gamma_multiply(1.08)
+        } else {
+            fill
+        };
+        ui.painter().rect(
+            rect,
+            10.0,
+            active_fill,
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    resp
 }

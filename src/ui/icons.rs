@@ -277,28 +277,40 @@ pub fn icon_text_pill_button(
     fg: egui::Color32,
     stroke: egui::Stroke,
 ) -> egui::Response {
-    let mut rich = egui::RichText::new(text).size(text_size).color(fg);
-    if strong {
-        rich = rich.strong();
-    }
-    let galley = ui.painter().layout_no_wrap(
-        rich.text().to_string(),
-        egui::FontId::proportional(text_size),
-        fg,
-    );
+    icon_text_pill_button_sized(
+        ui, leading, text, trailing, text_size, strong, fill, fg, stroke, 28.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn icon_text_pill_button_sized(
+    ui: &mut egui::Ui,
+    leading: Option<Icon>,
+    text: &str,
+    trailing: Option<Icon>,
+    text_size: f32,
+    _strong: bool,
+    fill: egui::Color32,
+    fg: egui::Color32,
+    stroke: egui::Stroke,
+    height: f32,
+) -> egui::Response {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_string(), egui::FontId::proportional(text_size), fg);
     let icon_sz = 13.0_f32;
     let gap = 5.0_f32;
-    let pad_x = 11.0_f32;
-    let mut w = pad_x * 2.0 + galley.size().x;
+    let pad_x = 12.0_f32;
+    let text_w = galley.size().x;
+    let mut w = pad_x * 2.0 + text_w;
     if leading.is_some() {
         w += icon_sz + gap;
     }
     if trailing.is_some() {
         w += icon_sz + gap;
     }
-    let h = 28.0_f32;
 
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let active_fill = if resp.hovered() {
             fill.gamma_multiply(1.08)
@@ -324,19 +336,7 @@ pub fn icon_text_pill_button(
         }
         let text_pos = egui::pos2(x, rect.center().y - galley.size().y * 0.5);
         ui.painter().galley(text_pos, galley, fg);
-        x += w
-            - pad_x * 2.0
-            - if leading.is_some() {
-                icon_sz + gap
-            } else {
-                0.0
-            }
-            - if trailing.is_some() {
-                icon_sz + gap
-            } else {
-                0.0
-            }
-            + gap;
+        x += text_w + gap;
         if let Some(ic) = trailing {
             let ic_rect = egui::Rect::from_center_size(
                 egui::pos2(x + icon_sz * 0.5, rect.center().y),

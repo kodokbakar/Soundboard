@@ -275,21 +275,6 @@ pub fn pill_button(
     )
 }
 
-pub fn pill_chip(ui: &mut egui::Ui, text: &str, fill: egui::Color32, fg: egui::Color32) {
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::same(SHAPE_PILL))
-        .inner_margin(egui::Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .size(TYPE_LABEL_SM)
-                    .strong()
-                    .color(fg),
-            );
-        });
-}
-
 pub fn section_card_frame(palette: &M3Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(palette.surface_container)
