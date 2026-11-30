@@ -1,10 +1,15 @@
 use eframe::egui;
 
 use crate::model::{MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
+use crate::ui::theme::{self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_LABEL_SM};
 use crate::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
 
 impl SoundboardApp {
-    pub(in crate::ui) fn render_slot_editor_modal(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::ui) fn render_slot_editor_modal(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &M3Palette,
+    ) {
         let Some(mut editor) = self.slot_editor.take() else {
             return;
         };
@@ -12,159 +17,204 @@ impl SoundboardApp {
         let mut keep_open = true;
         let mut save_requested = false;
         let mut clear_requested = false;
+        let ctx = ui.ctx();
+        let avail = ctx.content_rect();
+        let max_w = (avail.width() - 24.0).max(260.0);
+        let max_h = (avail.height() - 56.0).max(120.0);
 
         egui::Window::new("Edit Sound Slot")
             .collapsible(false)
             .resizable(false)
-            .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Label:");
-                    ui.text_edit_singleline(&mut editor.label);
-                });
+            .frame(theme::modal_frame(palette))
+            .max_width(max_w)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Label:");
+                            ui.text_edit_singleline(&mut editor.label);
+                        });
 
-                ui.horizontal(|ui| {
-                    ui.label("Audio File:");
-                    ui.text_edit_singleline(&mut editor.audio_path_text);
-                    if ui.button("Browse...").clicked()
-                        && let Some(path) = Self::pick_audio_file()
-                    {
-                        editor.audio_path_text = path.to_string_lossy().into_owned();
-                    }
-                    if ui.button("Clear").clicked() {
-                        editor.audio_path_text.clear();
-                    }
-                });
-
-                ui.horizontal(|ui| {
-                    ui.label("Global Hotkey:");
-                    ui.text_edit_singleline(&mut editor.hotkey_text);
-                    let listening = self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotGlobal);
-                    if ui
-                        .button(if listening { "Listening..." } else { "Record" })
-                        .clicked()
-                    {
-                        ui.ctx().memory_mut(|m| {
-                            if let Some(id) = m.focused() {
-                                m.surrender_focus(id);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Audio File:");
+                            ui.text_edit_singleline(&mut editor.audio_path_text);
+                            if ui.button("Browse...").clicked()
+                                && let Some(path) = Self::pick_audio_file()
+                            {
+                                editor.audio_path_text = path.to_string_lossy().into_owned();
+                            }
+                            if ui.button("Clear").clicked() {
+                                editor.audio_path_text.clear();
                             }
                         });
-                        self.capturing_hotkey = if listening {
-                            None
-                        } else {
-                            Some(HotkeyCaptureTarget::SlotGlobal)
-                        };
-                    }
-                    if ui.button("Clear").clicked() {
-                        editor.hotkey_text.clear();
-                    }
-                });
 
-                ui.horizontal(|ui| {
-                    ui.label("Local Hotkey:");
-                    ui.text_edit_singleline(&mut editor.local_hotkey_text);
-                    let listening = self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotLocal);
-                    if ui
-                        .button(if listening { "Listening..." } else { "Record" })
-                        .clicked()
-                    {
-                        ui.ctx().memory_mut(|m| {
-                            if let Some(id) = m.focused() {
-                                m.surrender_focus(id);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Global Hotkey:");
+                            ui.text_edit_singleline(&mut editor.hotkey_text);
+                            let listening =
+                                self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotGlobal);
+                            if ui
+                                .button(if listening { "Listening..." } else { "Record" })
+                                .clicked()
+                            {
+                                ui.ctx().memory_mut(|m| {
+                                    if let Some(id) = m.focused() {
+                                        m.surrender_focus(id);
+                                    }
+                                });
+                                self.capturing_hotkey = if listening {
+                                    None
+                                } else {
+                                    Some(HotkeyCaptureTarget::SlotGlobal)
+                                };
+                            }
+                            if ui.button("Clear").clicked() {
+                                editor.hotkey_text.clear();
                             }
                         });
-                        self.capturing_hotkey = if listening {
-                            None
-                        } else {
-                            Some(HotkeyCaptureTarget::SlotLocal)
-                        };
-                    }
-                    if ui.button("Clear").clicked() {
-                        editor.local_hotkey_text.clear();
-                    }
-                });
 
-                ui.small(
-                    "Supports Backspace, Insert, Delete, Numpad0..9 (distinct from 0..9), etc.",
-                );
-
-                ui.add(
-                    egui::Slider::new(&mut editor.volume, 0.0..=1.0)
-                        .text("Volume")
-                        .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
-                );
-
-                ui.checkbox(&mut editor.looped, "Loop playback");
-                ui.checkbox(&mut editor.stop_others_on_play, "Stop other sounds on play");
-
-                let mut trigger_candidates: Vec<(String, String)> = Vec::new();
-                for p in &self.config.pages {
-                    for s in &p.slots {
-                        if editor.slot_id.as_deref() != Some(s.id.as_str()) {
-                            trigger_candidates
-                                .push((s.id.clone(), format!("{} / {}", p.name, s.label)));
-                        }
-                    }
-                }
-                let selected_trigger_text = editor
-                    .trigger_slot_id
-                    .as_deref()
-                    .and_then(|id| {
-                        trigger_candidates
-                            .iter()
-                            .find(|(cid, _)| cid == id)
-                            .map(|(_, label)| label.clone())
-                            .or_else(|| Some(id.to_string()))
-                    })
-                    .unwrap_or_else(|| "None".to_string());
-                ui.horizontal(|ui| {
-                    ui.label("Trigger another sound:");
-                    egui::ComboBox::from_id_salt("trigger_slot_combo")
-                        .selected_text(selected_trigger_text)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut editor.trigger_slot_id, None, "None");
-                            for (id, label) in &trigger_candidates {
-                                ui.selectable_value(
-                                    &mut editor.trigger_slot_id,
-                                    Some(id.clone()),
-                                    label,
-                                );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Local Hotkey:");
+                            ui.text_edit_singleline(&mut editor.local_hotkey_text);
+                            let listening =
+                                self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotLocal);
+                            if ui
+                                .button(if listening { "Listening..." } else { "Record" })
+                                .clicked()
+                            {
+                                ui.ctx().memory_mut(|m| {
+                                    if let Some(id) = m.focused() {
+                                        m.surrender_focus(id);
+                                    }
+                                });
+                                self.capturing_hotkey = if listening {
+                                    None
+                                } else {
+                                    Some(HotkeyCaptureTarget::SlotLocal)
+                                };
+                            }
+                            if ui.button("Clear").clicked() {
+                                editor.local_hotkey_text.clear();
                             }
                         });
-                });
 
-                ui.horizontal(|ui| {
-                    ui.label("Pad Color:");
-                    match &mut editor.color {
-                        Some(rgba) => {
-                            ui.color_edit_button_srgba_unmultiplied(rgba);
-                            if ui.button("Reset").clicked() {
-                                editor.color = None;
+                        ui.label(
+                            egui::RichText::new(
+                                "Supports Backspace, Insert, Delete, Numpad0..9 (distinct from 0..9), etc.",
+                            )
+                            .size(TYPE_LABEL_SM)
+                            .color(palette.on_surface_variant),
+                        );
+
+                        ui.add(
+                            egui::Slider::new(&mut editor.volume, 0.0..=1.0)
+                                .text("Volume")
+                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
+                        );
+
+                        ui.checkbox(&mut editor.looped, "Loop playback");
+                        ui.checkbox(&mut editor.stop_others_on_play, "Stop other sounds on play");
+
+                        let mut trigger_candidates: Vec<(String, String)> = Vec::new();
+                        for p in &self.config.pages {
+                            for s in &p.slots {
+                                if editor.slot_id.as_deref() != Some(s.id.as_str()) {
+                                    trigger_candidates
+                                        .push((s.id.clone(), format!("{} / {}", p.name, s.label)));
+                                }
                             }
                         }
-                        None => {
-                            if ui.button("Set Color").clicked() {
-                                editor.color = Some([70, 130, 180, 255]);
+                        let selected_trigger_text = editor
+                            .trigger_slot_id
+                            .as_deref()
+                            .and_then(|id| {
+                                trigger_candidates
+                                    .iter()
+                                    .find(|(cid, _)| cid == id)
+                                    .map(|(_, label)| label.clone())
+                                    .or_else(|| Some(id.to_string()))
+                            })
+                            .unwrap_or_else(|| "None".to_string());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Trigger another sound:");
+                            egui::ComboBox::from_id_salt("trigger_slot_combo")
+                                .selected_text(selected_trigger_text)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut editor.trigger_slot_id, None, "None");
+                                    for (id, label) in &trigger_candidates {
+                                        ui.selectable_value(
+                                            &mut editor.trigger_slot_id,
+                                            Some(id.clone()),
+                                            label,
+                                        );
+                                    }
+                                });
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Pad Color:");
+                            match &mut editor.color {
+                                Some(rgba) => {
+                                    ui.color_edit_button_srgba_unmultiplied(rgba);
+                                    if ui.button("Reset").clicked() {
+                                        editor.color = None;
+                                    }
+                                }
+                                None => {
+                                    if ui.button("Set Color").clicked() {
+                                        editor.color = Some([0x00, 0x6A, 0x62, 0xFF]);
+                                    }
+                                }
                             }
+                        });
+
+                        if let Some(err) = &editor.error {
+                            ui.label(
+                                egui::RichText::new(err)
+                                    .size(TYPE_BODY_SM)
+                                    .color(palette.error),
+                            );
                         }
-                    }
-                });
 
-                if let Some(err) = &editor.error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
-                }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        save_requested = true;
-                    }
-                    if editor.slot_id.is_some() && ui.button("Clear Slot").clicked() {
-                        clear_requested = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        keep_open = false;
-                    }
-                });
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new("Save").strong(),
+                                palette.primary,
+                                palette.on_primary,
+                                egui::Stroke::NONE,
+                            )
+                            .clicked()
+                            {
+                                save_requested = true;
+                            }
+                            if editor.slot_id.is_some()
+                                && theme::pill_button(
+                                    ui,
+                                    "Clear Slot",
+                                    palette.error_container,
+                                    palette.on_error_container,
+                                    egui::Stroke::new(1.0, palette.error),
+                                )
+                                .clicked()
+                            {
+                                clear_requested = true;
+                            }
+                            if theme::pill_button(
+                                ui,
+                                "Cancel",
+                                palette.surface_container,
+                                palette.on_surface_variant,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
             });
 
         if clear_requested {
@@ -189,7 +239,11 @@ impl SoundboardApp {
         }
     }
 
-    pub(in crate::ui) fn render_page_settings_modal(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::ui) fn render_page_settings_modal(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &M3Palette,
+    ) {
         let Some(mut ps) = self.page_settings.take() else {
             return;
         };
@@ -197,44 +251,82 @@ impl SoundboardApp {
         let mut keep_open = true;
         let mut apply_requested = false;
         let mut delete_requested = false;
+        let ctx = ui.ctx();
+        let avail = ctx.content_rect();
+        let max_w = (avail.width() - 24.0).max(260.0);
+        let max_h = (avail.height() - 56.0).max(120.0);
 
         egui::Window::new("Page Settings")
             .collapsible(false)
             .resizable(false)
-            .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Name:");
-                    ui.text_edit_singleline(&mut ps.name);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Rows:");
-                    ui.add(
-                        egui::DragValue::new(&mut ps.rows)
-                            .range(MIN_PAGE_GRID_DIM..=MAX_PAGE_GRID_DIM),
-                    );
-                    ui.label("Cols:");
-                    ui.add(
-                        egui::DragValue::new(&mut ps.cols)
-                            .range(MIN_PAGE_GRID_DIM..=MAX_PAGE_GRID_DIM),
-                    );
-                });
+            .frame(theme::modal_frame(palette))
+            .max_width(max_w)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Name:");
+                            ui.text_edit_singleline(&mut ps.name);
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Rows:");
+                            ui.add(
+                                egui::DragValue::new(&mut ps.rows)
+                                    .range(MIN_PAGE_GRID_DIM..=MAX_PAGE_GRID_DIM),
+                            );
+                            ui.label("Cols:");
+                            ui.add(
+                                egui::DragValue::new(&mut ps.cols)
+                                    .range(MIN_PAGE_GRID_DIM..=MAX_PAGE_GRID_DIM),
+                            );
+                        });
 
-                if let Some(err) = &ps.error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
-                }
+                        if let Some(err) = &ps.error {
+                            ui.label(
+                                egui::RichText::new(err)
+                                    .size(TYPE_BODY_SM)
+                                    .color(palette.error),
+                            );
+                        }
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
-                        apply_requested = true;
-                    }
-                    if ui.button("Delete Page").clicked() {
-                        delete_requested = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        keep_open = false;
-                    }
-                });
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new("Apply").strong(),
+                                palette.primary,
+                                palette.on_primary,
+                                egui::Stroke::NONE,
+                            )
+                            .clicked()
+                            {
+                                apply_requested = true;
+                            }
+                            if theme::pill_button(
+                                ui,
+                                "Delete Page",
+                                palette.error_container,
+                                palette.on_error_container,
+                                egui::Stroke::new(1.0, palette.error),
+                            )
+                            .clicked()
+                            {
+                                delete_requested = true;
+                            }
+                            if theme::pill_button(
+                                ui,
+                                "Cancel",
+                                palette.surface_container,
+                                palette.on_surface_variant,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
             });
 
         if delete_requested {
@@ -258,7 +350,11 @@ impl SoundboardApp {
         }
     }
 
-    pub(in crate::ui) fn render_missing_files_modal(&mut self, ctx: &egui::Context) {
+    pub(in crate::ui) fn render_missing_files_modal(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &M3Palette,
+    ) {
         if !self.missing_files_modal_open {
             return;
         }
@@ -268,60 +364,99 @@ impl SoundboardApp {
         let mut relink_target: Option<(String, std::path::PathBuf)> = None;
         let missing_snapshot = self.missing_audio_slots.clone();
         let status_snapshot = self.relocation_status.clone();
+        let avail = ctx.content_rect();
+        let max_w = (avail.width() - 24.0).max(260.0);
+        let max_h = (avail.height() - 56.0).max(120.0);
 
         egui::Window::new("Missing Audio Files")
             .collapsible(false)
             .resizable(true)
-            .default_width(520.0)
+            .frame(theme::modal_frame(palette))
+            .default_width(520.0_f32.min(max_w))
+            .max_width(max_w)
             .show(ctx, |ui| {
-                if missing_snapshot.is_empty() {
-                    ui.label("All sound files are resolved.");
-                } else {
-                    ui.label(format!(
-                        "{} sound file(s) could not be found at their saved paths:",
-                        missing_snapshot.len()
-                    ));
-                }
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        if missing_snapshot.is_empty() {
+                            ui.label("All sound files are resolved.");
+                        } else {
+                            ui.label(format!(
+                                "{} sound file(s) could not be found at their saved paths:",
+                                missing_snapshot.len()
+                            ));
+                        }
 
-                if let Some(status) = &status_snapshot {
-                    ui.colored_label(egui::Color32::LIGHT_GREEN, status);
-                }
+                        if let Some(status) = &status_snapshot {
+                            ui.label(
+                                egui::RichText::new(status)
+                                    .size(TYPE_BODY_SM)
+                                    .color(palette.primary),
+                            );
+                        }
 
-                ui.horizontal(|ui| {
-                    if ui.button("Locate Folder...").clicked()
-                        && let Some(folder) = Self::pick_folder()
-                    {
-                        relocate_folder = Some(folder);
-                    }
-                    if ui.button("Close").clicked() {
-                        keep_open = false;
-                    }
-                });
-
-                if !missing_snapshot.is_empty() {
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            for item in &missing_snapshot {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.strong(format!(
-                                            "{} / {}",
-                                            item.page_name, item.slot_label
-                                        ));
-                                        ui.small(item.original_path.to_string_lossy().as_ref());
-                                    });
-                                    if ui.button("Relink...").clicked()
-                                        && let Some(new_path) = Self::pick_audio_file()
-                                    {
-                                        relink_target = Some((item.slot_id.clone(), new_path));
-                                    }
-                                });
-                                ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if theme::pill_button(
+                                ui,
+                                "Locate Folder...",
+                                palette.primary,
+                                palette.on_primary,
+                                egui::Stroke::NONE,
+                            )
+                            .clicked()
+                                && let Some(folder) = Self::pick_folder()
+                            {
+                                relocate_folder = Some(folder);
+                            }
+                            if theme::pill_button(
+                                ui,
+                                "Close",
+                                palette.surface_container,
+                                palette.on_surface_variant,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
+                                keep_open = false;
                             }
                         });
-                }
+
+                        if !missing_snapshot.is_empty() {
+                            ui.add_space(6.0);
+                            for item in &missing_snapshot {
+                                egui::Frame::new()
+                                    .fill(palette.surface_container)
+                                    .stroke(egui::Stroke::new(1.0, palette.outline_variant))
+                                    .corner_radius(egui::CornerRadius::same(SHAPE_MD))
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.strong(format!(
+                                                    "{} / {}",
+                                                    item.page_name, item.slot_label
+                                                ));
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        item.original_path
+                                                            .to_string_lossy()
+                                                            .as_ref(),
+                                                    )
+                                                    .size(TYPE_LABEL_SM)
+                                                    .color(palette.on_surface_variant),
+                                                );
+                                            });
+                                            if ui.button("Relink...").clicked()
+                                                && let Some(new_path) = Self::pick_audio_file()
+                                            {
+                                                relink_target =
+                                                    Some((item.slot_id.clone(), new_path));
+                                            }
+                                        });
+                                    });
+                            }
+                        }
+                    });
             });
 
         if let Some(folder) = relocate_folder {
@@ -335,7 +470,11 @@ impl SoundboardApp {
         }
     }
 
-    pub(in crate::ui) fn render_confirmation_modal(&mut self, ctx: &egui::Context) {
+    pub(in crate::ui) fn render_confirmation_modal(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &M3Palette,
+    ) {
         let Some(mut pending) = self.pending_confirmation.take() else {
             return;
         };
@@ -352,68 +491,107 @@ impl SoundboardApp {
 
         let mut confirm_clicked = false;
         let mut cancel_clicked = false;
+        let avail = ctx.content_rect();
+        let max_w = (avail.width() - 24.0).max(260.0);
+        let max_h = (avail.height() - 56.0).max(120.0);
 
         egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
+            .frame(theme::modal_frame(palette))
+            .max_width(max_w)
             .show(ctx, |ui| {
-                match &mut pending {
-                    PendingConfirmation::DeletePage {
-                        page_name,
-                        slot_count,
-                        ..
-                    } => {
-                        ui.label(format!(
-                            "Delete page '{page_name}' and its {slot_count} slot(s)? This cannot be undone."
-                        ));
-                    }
-                    PendingConfirmation::ClearSlot { slot_label, .. } => {
-                        ui.label(format!(
-                            "Clear slot '{slot_label}'? Its audio assignment and hotkeys will be removed."
-                        ));
-                    }
-                    PendingConfirmation::ImportConfig {
-                        path,
-                        keep_current_audio,
-                        page_count,
-                        slot_count,
-                        missing_count,
-                        ..
-                    } => {
-                        ui.label(format!(
-                            "Import configuration from '{}'?",
-                            path.display()
-                        ));
-                        ui.label(format!(
-                            "This will replace your current pages with {page_count} page(s) and {slot_count} slot(s)."
-                        ));
-                        if *missing_count > 0 {
-                            ui.colored_label(
-                                egui::Color32::YELLOW,
-                                format!("{missing_count} audio file(s) in this config were not found on this machine."),
-                            );
+                egui::ScrollArea::vertical()
+                    .max_height(max_h)
+                    .show(ui, |ui| {
+                        match &mut pending {
+                            PendingConfirmation::DeletePage {
+                                page_name,
+                                slot_count,
+                                ..
+                            } => {
+                                ui.label(format!(
+                                    "Delete page '{page_name}' and its {slot_count} slot(s)? This cannot be undone."
+                                ));
+                            }
+                            PendingConfirmation::ClearSlot { slot_label, .. } => {
+                                ui.label(format!(
+                                    "Clear slot '{slot_label}'? Its audio assignment and hotkeys will be removed."
+                                ));
+                            }
+                            PendingConfirmation::ImportConfig {
+                                path,
+                                keep_current_audio,
+                                page_count,
+                                slot_count,
+                                missing_count,
+                                ..
+                            } => {
+                                ui.label(format!(
+                                    "Import configuration from '{}'?",
+                                    path.display()
+                                ));
+                                ui.label(format!(
+                                    "This will replace your current pages with {page_count} page(s) and {slot_count} slot(s)."
+                                ));
+                                if *missing_count > 0 {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{missing_count} audio file(s) in this config were not found on this machine."
+                                        ))
+                                        .size(TYPE_BODY_SM)
+                                        .color(palette.warning),
+                                    );
+                                }
+                                ui.checkbox(
+                                    keep_current_audio,
+                                    "Keep my current audio device & passthrough settings",
+                                );
+                            }
                         }
-                        ui.checkbox(
-                            keep_current_audio,
-                            "Keep my current audio device & passthrough settings",
-                        );
-                    }
-                }
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let confirm_label = match &pending {
-                        PendingConfirmation::DeletePage { .. } => "Delete Page",
-                        PendingConfirmation::ClearSlot { .. } => "Clear Slot",
-                        PendingConfirmation::ImportConfig { .. } => "Import & Replace",
-                    };
-                    if ui.button(confirm_label).clicked() {
-                        confirm_clicked = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel_clicked = true;
-                    }
-                });
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            let (confirm_label, is_destructive) = match &pending {
+                                PendingConfirmation::DeletePage { .. } => ("Delete Page", true),
+                                PendingConfirmation::ClearSlot { .. } => ("Clear Slot", true),
+                                PendingConfirmation::ImportConfig { .. } => {
+                                    ("Import & Replace", false)
+                                }
+                            };
+                            let (fill, fg, stroke) = if is_destructive {
+                                (
+                                    palette.error_container,
+                                    palette.on_error_container,
+                                    egui::Stroke::new(1.0, palette.error),
+                                )
+                            } else {
+                                (palette.primary, palette.on_primary, egui::Stroke::NONE)
+                            };
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new(confirm_label).strong(),
+                                fill,
+                                fg,
+                                stroke,
+                            )
+                            .clicked()
+                            {
+                                confirm_clicked = true;
+                            }
+                            if theme::pill_button(
+                                ui,
+                                "Cancel",
+                                palette.surface_container,
+                                palette.on_surface_variant,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
+                                cancel_clicked = true;
+                            }
+                        });
+                    });
             });
 
         if cancel_clicked {

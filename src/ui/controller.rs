@@ -15,7 +15,7 @@ use crate::hotkey::{
 use crate::model::{
     AppConfig, DEFAULT_VOLUME, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, HotkeyBinding,
     MAX_PAGE_GRID_DIM, MAX_WINDOW_COORD, MAX_WINDOW_DIM, MIN_PAGE_GRID_DIM, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, Page, SoundSlot, WindowGeometry, clamp_volume, resolve_page_grid,
+    MIN_WINDOW_WIDTH, Page, SoundSlot, ThemeMode, WindowGeometry, clamp_volume, resolve_page_grid,
 };
 
 use super::{
@@ -954,6 +954,13 @@ impl SoundboardApp {
             self.audio_error = Some(err);
         }
         if persist {
+            self.persist_config();
+        }
+    }
+
+    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
+        if self.config.theme != mode {
+            self.config.theme = mode;
             self.persist_config();
         }
     }

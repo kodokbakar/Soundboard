@@ -490,3 +490,27 @@ fn phase6_multipage_missing_paths_and_case_insensitive_relocation() {
     assert!(report.ambiguous_slots.is_empty());
     assert_eq!(cfg.pages[1].slots[0].audio_path, Some(real_horn));
 }
+
+#[test]
+fn phase6_1_theme_mode_legacy_json_defaults_to_system_and_round_trips() {
+    let legacy_json = r#"{"schema_version": 1}"#;
+    let decoded: AppConfig = serde_json::from_str(legacy_json).expect("legacy json");
+    assert_eq!(decoded.theme, soundboard_kb::model::ThemeMode::System);
+    assert_eq!(decoded.validate(), Ok(()));
+
+    let dir = TempDirGuard::new("phase6-1-theme-roundtrip");
+    for mode in [
+        soundboard_kb::model::ThemeMode::System,
+        soundboard_kb::model::ThemeMode::Dark,
+        soundboard_kb::model::ThemeMode::Light,
+    ] {
+        let path = dir.path.join(format!("cfg-{mode:?}.json"));
+        let cfg = AppConfig {
+            theme: mode,
+            ..Default::default()
+        };
+        save_to_path(&path, &cfg).expect("save themed config");
+        let loaded = load_from_path(&path).expect("load themed config");
+        assert_eq!(loaded.theme, mode);
+    }
+}

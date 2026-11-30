@@ -559,6 +559,7 @@ mod tests {
             silence_hotkey: Some(HotkeyBinding::new("Escape")),
             silence_local_hotkey: Some(HotkeyBinding::new("Backspace")),
             window: None,
+            theme: crate::model::ThemeMode::System,
         };
 
         save_to_path(&path, &cfg).expect("save should succeed");

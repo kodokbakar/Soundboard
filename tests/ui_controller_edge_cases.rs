@@ -888,6 +888,8 @@ fn headless_quick_search_ctrl_f_only_focus_and_navigation_guard() {
     // Navigation guard: when another TextEdit is focused and search_query is non-empty,
     // ArrowDown / Enter must NOT hijack Quick Search!
     app.set_search_query("a");
+    egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
     ctx.memory_mut(|m| m.request_focus(global_silence_id));
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
@@ -1072,6 +1074,8 @@ fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards(
     // When Silence TextEdit is focused and search_query is non-empty,
     // Enter and Escape must NOT hijack Quick Search.
     app.set_search_query("a");
+    egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
     ctx.memory_mut(|m| m.request_focus(global_silence_id));
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
@@ -1771,4 +1775,52 @@ fn phase6_import_errors_cancel_relink_metadata_and_ctrl_f_blocking() {
 
     let persisted = load_from_path(&live_cfg_path).expect("persisted config");
     assert_eq!(persisted.pages[0].slots[0].audio_path, Some(real_bell));
+}
+
+#[test]
+fn phase6_1_set_theme_mode_persists_and_renders_headlessly_including_compact_viewport() {
+    let dir = TempDirGuard::new("phase6-1-theme-ui");
+    let cfg_path = dir.path.join("config.json");
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path.clone()), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
+    if let Some(slot) = app.config.pages[p0].slots.get_mut(0) {
+        slot.color = Some([245, 210, 60, 255]);
+        slot.looped = true;
+        slot.stop_others_on_play = true;
+        slot.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("F8"));
+        slot.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("H"));
+    }
+
+    for mode in [
+        soundboard_kb::model::ThemeMode::Dark,
+        soundboard_kb::model::ThemeMode::Light,
+        soundboard_kb::model::ThemeMode::System,
+    ] {
+        app.set_theme_mode(mode);
+        assert_eq!(app.config.theme, mode);
+        let persisted = load_from_path(&cfg_path).expect("persisted theme");
+        assert_eq!(persisted.theme, mode);
+
+        let ctx = egui::Context::default();
+        run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    }
+
+    // Compact 320x240 viewport with open modals & routing window renders without panicking.
+    let compact_ctx = egui::Context::default();
+    app.routing_window_open = true;
+    app.open_page_settings(p0);
+    app.open_slot_editor(p0, 0);
+    let compact_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(320.0, 240.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = compact_ctx.run_ui(compact_input, |ui| {
+        app.render_ui(ui);
+    });
+    output.textures_delta.clear();
 }

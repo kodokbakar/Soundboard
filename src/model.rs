@@ -47,6 +47,14 @@ pub fn clamp_volume(value: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometry {
     #[serde(default)]
@@ -73,6 +81,8 @@ pub struct AppConfig {
     pub silence_local_hotkey: Option<HotkeyBinding>,
     #[serde(default)]
     pub window: Option<WindowGeometry>,
+    #[serde(default)]
+    pub theme: ThemeMode,
 }
 
 impl Default for AppConfig {
@@ -84,6 +94,7 @@ impl Default for AppConfig {
             silence_hotkey: None,
             silence_local_hotkey: None,
             window: None,
+            theme: ThemeMode::System,
         }
     }
 }
@@ -757,6 +768,7 @@ mod tests {
             silence_hotkey: Some(HotkeyBinding::new("  Escape  ")),
             silence_local_hotkey: Some(HotkeyBinding::new("  Backspace  ")),
             window: None,
+            theme: ThemeMode::System,
         };
 
         cfg.normalize();

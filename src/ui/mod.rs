@@ -1,5 +1,6 @@
 mod controller;
 mod input;
+mod theme;
 mod views;
 
 use std::collections::{HashSet, VecDeque};
@@ -196,15 +197,17 @@ impl SoundboardApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
-        self.render_top_bar(ui);
-        self.render_quick_search_results(ui);
-        self.render_page_tabs(ui);
-        self.render_central_grid(ui);
-        self.render_slot_editor_modal(ui);
-        self.render_page_settings_modal(ui);
-        self.render_routing_window(ui.ctx());
-        self.render_missing_files_modal(ui.ctx());
-        self.render_confirmation_modal(ui.ctx());
+        let palette = theme::apply_m3_theme(ui.ctx(), self.config.theme);
+
+        self.render_top_bar(ui, &palette);
+        self.render_quick_search_results(ui, &palette);
+        self.render_page_tabs(ui, &palette);
+        self.render_central_grid(ui, &palette);
+        self.render_slot_editor_modal(ui, &palette);
+        self.render_page_settings_modal(ui, &palette);
+        self.render_routing_window(ui.ctx(), &palette);
+        self.render_missing_files_modal(ui.ctx(), &palette);
+        self.render_confirmation_modal(ui.ctx(), &palette);
         self.pending_key_origins_for_test.clear();
         clear_os_key_origins();
     }
