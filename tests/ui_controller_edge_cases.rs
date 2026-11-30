@@ -1,4 +1,4 @@
-﻿use std::fs;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1865,6 +1865,49 @@ fn phase6_1_headless_rendering_states_and_viewports_320x240_and_1920x1080() {
         for (w, h) in [(320.0, 240.0), (1920.0, 1080.0)] {
             let ctx = egui::Context::default();
             egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.render_ui(ui);
+            });
+            output.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn phase6_1_round2_build_native_options_default_1024x720_and_no_persist_window() {
+    let opts = soundboard_kb::ui::build_native_options(None);
+    assert!(!opts.persist_window);
+    assert_eq!(opts.viewport.inner_size, Some(egui::vec2(1024.0, 720.0)));
+}
+
+#[test]
+fn phase6_1_round2_headless_popups_and_reactive_4x3_grid_at_1024_1920_320() {
+    let dir = TempDirGuard::new("phase6-1-round2-popups-grid");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.available_devices = vec!["Speakers".to_string(), "Headphones".to_string()];
+    app.active_output_device = Some("Speakers".to_string());
+
+    for cell in 0..12 {
+        app.assign_audio_file_to_cell(p0, cell, PathBuf::from(format!("pad_{cell}.wav")));
+    }
+
+    for (w, h) in [(1024.0, 720.0), (1920.0, 1080.0), (320.0, 240.0)] {
+        for popup_name in [
+            "output_device_popover",
+            "theme_mode_popover",
+            "config_popover",
+        ] {
+            let ctx = egui::Context::default();
+            egui::Popup::open_id(&ctx, egui::Id::unique(popup_name));
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
