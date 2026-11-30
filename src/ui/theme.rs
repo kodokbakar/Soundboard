@@ -259,6 +259,23 @@ pub fn auto_contrast_chip_bg(bg: egui::Color32) -> egui::Color32 {
     }
 }
 
+pub fn pill_button_sized(
+    ui: &mut egui::Ui,
+    text: impl Into<egui::RichText>,
+    min_size: egui::Vec2,
+    fill: egui::Color32,
+    fg: egui::Color32,
+    stroke: egui::Stroke,
+) -> egui::Response {
+    ui.add(
+        egui::Button::new(text.into().color(fg))
+            .min_size(min_size)
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(SHAPE_PILL)),
+    )
+}
+
 pub fn pill_button(
     ui: &mut egui::Ui,
     text: impl Into<egui::RichText>,
@@ -266,12 +283,7 @@ pub fn pill_button(
     fg: egui::Color32,
     stroke: egui::Stroke,
 ) -> egui::Response {
-    ui.add(
-        egui::Button::new(text.into().color(fg))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(egui::CornerRadius::same(SHAPE_PILL)),
-    )
+    pill_button_sized(ui, text, egui::vec2(0.0, 32.0), fill, fg, stroke)
 }
 
 pub fn section_card_frame(palette: &M3Palette) -> egui::Frame {
@@ -452,7 +464,7 @@ pub fn hotkey_recorder(
     width: f32,
     palette: &M3Palette,
 ) -> egui::Response {
-    let desired_size = egui::vec2(width.max(110.0), 28.0);
+    let desired_size = egui::vec2(width.max(110.0), 32.0);
     let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
     let response = ui
         .interact(rect, id, egui::Sense::click())
@@ -466,7 +478,7 @@ pub fn hotkey_recorder(
                 egui::Stroke::new(1.5, palette.primary),
                 palette.on_primary_container,
                 "Press any key... (Esc to cancel)",
-                egui::FontId::proportional(TYPE_LABEL_SM),
+                egui::FontId::proportional(TYPE_LABEL_LG),
             )
         } else {
             let fill = if response.hovered() {
@@ -488,7 +500,7 @@ pub fn hotkey_recorder(
                     stroke,
                     palette.on_surface,
                     shortcut_text,
-                    egui::FontId::monospace(11.5),
+                    egui::FontId::monospace(12.5),
                 )
             } else {
                 (
@@ -496,7 +508,7 @@ pub fn hotkey_recorder(
                     stroke,
                     palette.on_surface_variant,
                     "Click to record...",
-                    egui::FontId::proportional(TYPE_LABEL_SM),
+                    egui::FontId::proportional(TYPE_LABEL_LG),
                 )
             }
         };

@@ -2833,15 +2833,49 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
         .iter()
         .find_map(|cs| match &cs.shape {
             egui::epaint::Shape::Rect(r)
-                if (r.rect.width() - 36.0).abs() <= 0.5
-                    && (r.rect.height() - 36.0).abs() <= 0.5
-                    && (r.rect.center().y - title_y).abs() <= 18.0 =>
+                if (r.rect.width() - 40.0).abs() <= 0.5
+                    && (r.rect.height() - 40.0).abs() <= 0.5
+                    && (r.rect.center().y - title_y).abs() <= 20.0 =>
             {
                 Some(r.rect.center())
             }
             _ => None,
         })
-        .expect("missing 36x36 top-right X close button in Edit Sound Slot");
+        .expect("missing 40x40 top-right X close button in Edit Sound Slot");
+
+    let slot_pill_height = |label: &str| -> f32 {
+        let text_pos = slot_shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing Edit Sound Slot button '{label}'"));
+        slot_shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(text_pos) && r.rect.height() < 50.0 =>
+                {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("missing pill rect for '{label}'"))
+    };
+    assert!(slot_pill_height("Save") >= 36.0, "Save should be >= 36px");
+    assert!(
+        slot_pill_height("Cancel") >= 36.0,
+        "Cancel should be >= 36px"
+    );
+    assert!(
+        slot_pill_height("Browse...") >= 31.0,
+        "Browse... should be >= 31px"
+    );
+    assert!(slot_pill_height("Clear") >= 31.0, "Clear should be >= 31px");
 
     for pressed in [true, false] {
         let _ = run_at(
@@ -2982,6 +3016,72 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
             r.right()
         );
     }
+
+    // 4. Verify Routing footer Close button is >= 36px tall and top-right 40x40 X button closes the window.
+    let close_pos = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Close" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+        .expect("missing Close button in routing window");
+    let close_h = routing_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.rect.contains(close_pos) && r.rect.height() < 50.0 =>
+            {
+                Some(r.rect.height())
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("missing Close pill rect");
+    assert!(close_h >= 36.0, "Routing Close button should be >= 36px");
+
+    let routing_title_y = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Audio Routing & Passthrough" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center().y)
+            }
+            _ => None,
+        })
+        .expect("missing Audio Routing & Passthrough header title");
+    let routing_x_center = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if (r.rect.width() - 40.0).abs() <= 0.5
+                    && (r.rect.height() - 40.0).abs() <= 0.5
+                    && (r.rect.center().y - routing_title_y).abs() <= 20.0 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("missing 40x40 top-right X close button in Audio Routing & Passthrough");
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            desktop,
+            vec![
+                egui::Event::PointerMoved(routing_x_center),
+                egui::Event::PointerButton {
+                    pos: routing_x_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        !app.routing_window_open,
+        "top-right X button should close Audio Routing & Passthrough"
+    );
 }
 
 #[test]

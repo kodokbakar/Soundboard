@@ -2,8 +2,10 @@ use eframe::egui;
 
 use crate::model::{INPUT_BUFFER_PRESETS, OUTPUT_BUFFER_PRESETS};
 use crate::ui::SoundboardApp;
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{
-    self, M3Palette, SHAPE_MD, SHAPE_PILL, TYPE_BODY_SM, TYPE_LABEL_SM, TYPE_TITLE_MD,
+    self, M3Palette, SHAPE_MD, SHAPE_PILL, TYPE_BODY_SM, TYPE_HEADLINE_SM, TYPE_LABEL_SM,
+    TYPE_TITLE_MD,
 };
 
 impl SoundboardApp {
@@ -32,22 +34,24 @@ impl SoundboardApp {
 
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
-        let max_h = (avail.height() - 32.0).max(120.0);
+        let modal_w = 460.0_f32.min(max_w);
+        let scroll_max_h = (avail.height() - 84.0).max(96.0);
 
         let default_pos = egui::pos2(
             (avail.center().x - 230.0).max(avail.left() + 12.0),
-            (avail.center().y - 280.0).max(avail.top() + 8.0),
+            avail.top() + 8.0,
         );
 
         egui::Window::new("Audio Routing & Passthrough")
-            .open(&mut open)
+            .title_bar(false)
             .collapsible(false)
-            .resizable(true)
+            .resizable(false)
             .default_pos(default_pos)
             .frame(theme::modal_frame(palette))
-            .default_width(460.0_f32.min(max_w))
-            .default_height(max_h)
-            .max_width(max_w)
+            .default_width(modal_w)
+            .min_width(modal_w)
+            .default_height((avail.height() - 16.0).max(160.0))
+            .max_width(modal_w)
             .show(ctx, |ui| {
                 let scroll = &mut ui.style_mut().spacing.scroll;
                 scroll.floating = false;
@@ -55,11 +59,38 @@ impl SoundboardApp {
                 scroll.bar_inner_margin = 14.0;
                 scroll.bar_outer_margin = 2.0;
 
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Audio Routing & Passthrough")
+                            .size(TYPE_HEADLINE_SM)
+                            .strong()
+                            .color(palette.on_surface),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_pill_button(
+                            ui,
+                            Icon::X,
+                            20.0,
+                            egui::vec2(40.0, 40.0),
+                            palette.surface_container,
+                            palette.on_surface_variant,
+                            egui::Stroke::new(1.0, palette.outline_variant),
+                        )
+                        .on_hover_text("Close")
+                        .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                    });
+                });
+                ui.separator();
+                ui.add_space(4.0);
+
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height(max_h)
+                    .max_height(scroll_max_h)
                     .show(ui, |ui| {
-                        let content_w = ui.available_width();
+                        let content_w = ui.available_width().min(modal_w - 44.0);
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
                                 left: 0,
@@ -69,9 +100,9 @@ impl SoundboardApp {
                             })
                             .show(ui, |ui| {
                                 let inner_w = (content_w - 14.0).max(160.0);
-                                let inner_card_w = (inner_w - 24.0).max(160.0);
+                                let inner_card_w = (inner_w - 26.0).max(160.0);
                                 let footer_w = inner_w;
-                                let label_w = if inner_card_w >= 320.0 { 132.0 } else { 96.0 };
+                                let label_w = if inner_card_w >= 320.0 { 152.0 } else { 96.0 };
                                 let ctrl_w = (inner_card_w - label_w - 10.0).max(110.0);
 
                         theme::section_card_frame(palette).show(ui, |ui| {
@@ -100,7 +131,7 @@ impl SoundboardApp {
 
                             egui::Grid::new("routing_multi_output_grid")
                                 .num_columns(2)
-                                .spacing([10.0, 6.0])
+                                .spacing([10.0, 4.0])
                                 .min_col_width(label_w)
                                 .show(ui, |ui| {
                                     ui.label("Primary Output");
@@ -190,7 +221,7 @@ impl SoundboardApp {
                             );
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
 
                         theme::section_card_frame(palette).show(ui, |ui| {
                             ui.set_width(inner_card_w);
@@ -241,7 +272,7 @@ impl SoundboardApp {
 
                             egui::Grid::new("routing_passthrough_grid")
                                 .num_columns(2)
-                                .spacing([10.0, 6.0])
+                                .spacing([10.0, 4.0])
                                 .min_col_width(label_w)
                                 .show(ui, |ui| {
                                     ui.label("Enable Passthrough");
@@ -422,12 +453,13 @@ impl SoundboardApp {
                         ui.add_space(4.0);
                         ui.separator();
                         ui.allocate_ui_with_layout(
-                            egui::vec2(footer_w, 28.0),
+                            egui::vec2(footer_w, 38.0),
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                if theme::pill_button(
+                                if theme::pill_button_sized(
                                     ui,
-                                    "Close",
+                                    egui::RichText::new("Close").size(14.5).strong(),
+                                    egui::vec2(112.0, 38.0),
                                     palette.surface_container,
                                     palette.on_surface_variant,
                                     egui::Stroke::new(1.0, palette.outline_variant),

@@ -3,7 +3,8 @@ use eframe::egui;
 use crate::model::{MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{
-    self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_HEADLINE_SM, TYPE_LABEL_SM, TYPE_TITLE_MD,
+    self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_HEADLINE_SM, TYPE_LABEL_LG, TYPE_LABEL_SM,
+    TYPE_TITLE_MD,
 };
 use crate::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
 
@@ -23,11 +24,12 @@ impl SoundboardApp {
         let ctx = ui.ctx();
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
-        let scroll_max_h = (avail.height() - 92.0).max(96.0);
+        let modal_w = 480.0_f32.min(max_w);
+        let scroll_max_h = (avail.height() - 84.0).max(96.0);
 
         let default_pos = egui::pos2(
             (avail.center().x - 240.0).max(avail.left() + 12.0),
-            (avail.center().y - 280.0).max(avail.top() + 8.0),
+            avail.top() + 8.0,
         );
 
         egui::Window::new("Edit Sound Slot")
@@ -36,9 +38,10 @@ impl SoundboardApp {
             .resizable(false)
             .default_pos(default_pos)
             .frame(theme::modal_frame(palette))
-            .default_width(480.0_f32.min(max_w))
-            .default_height(scroll_max_h)
-            .max_width(max_w)
+            .default_width(modal_w)
+            .min_width(modal_w)
+            .default_height((avail.height() - 16.0).max(160.0))
+            .max_width(modal_w)
             .show(ctx, |ui| {
                 let scroll = &mut ui.style_mut().spacing.scroll;
                 scroll.floating = false;
@@ -57,8 +60,8 @@ impl SoundboardApp {
                         if icons::icon_pill_button(
                             ui,
                             Icon::X,
-                            18.0,
-                            egui::vec2(36.0, 36.0),
+                            20.0,
+                            egui::vec2(40.0, 40.0),
                             palette.surface_container,
                             palette.on_surface_variant,
                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -71,14 +74,14 @@ impl SoundboardApp {
                     });
                 });
                 ui.separator();
-                ui.add_space(4.0);
+                ui.add_space(2.0);
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
                     .max_height(scroll_max_h)
                     .show(ui, |ui| {
-                        let content_w = ui.available_width();
-                        let inner_card_w = (content_w - 24.0).max(160.0);
+                        let content_w = ui.available_width().min(modal_w - 44.0);
+                        let inner_card_w = (content_w - 26.0).max(160.0);
                         let label_w = if inner_card_w >= 320.0 { 134.0 } else { 86.0 };
                         let ctrl_w = (inner_card_w - label_w - 10.0).max(110.0);
 
@@ -92,11 +95,11 @@ impl SoundboardApp {
                                     .strong()
                                     .color(palette.on_surface),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
 
                             egui::Grid::new("slot_editor_identity_grid")
                                 .num_columns(2)
-                                .spacing([10.0, 6.0])
+                                .spacing([10.0, 4.0])
                                 .min_col_width(label_w)
                                 .show(ui, |ui| {
                                     ui.label("Label");
@@ -107,14 +110,14 @@ impl SoundboardApp {
                                     ui.end_row();
 
                                     ui.label("Audio File");
-                                    ui.horizontal_wrapped(|ui| {
+                                    ui.horizontal(|ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut editor.audio_path_text)
-                                                .desired_width((ctrl_w - 156.0).max(90.0)),
+                                                .desired_width((ctrl_w - 190.0).max(70.0)),
                                         );
                                         if theme::pill_button(
                                             ui,
-                                            egui::RichText::new("Browse...").size(TYPE_LABEL_SM),
+                                            egui::RichText::new("Browse...").size(TYPE_LABEL_LG),
                                             palette.surface_container_high,
                                             palette.on_surface,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -127,7 +130,7 @@ impl SoundboardApp {
                                         }
                                         if theme::pill_button(
                                             ui,
-                                            egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                            egui::RichText::new("Clear").size(TYPE_LABEL_LG),
                                             palette.surface_container_high,
                                             palette.on_surface,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -141,12 +144,12 @@ impl SoundboardApp {
                                 });
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
 
                         // Card 2: Hotkeys
                         theme::section_card_frame(palette).show(ui, |ui| {
                             ui.set_width(inner_card_w);
-                            let recorder_w = (ctrl_w - 64.0).max(110.0);
+                            let recorder_w = (ctrl_w - 78.0).max(110.0);
 
                             ui.label(
                                 egui::RichText::new("Hotkeys")
@@ -154,15 +157,15 @@ impl SoundboardApp {
                                     .strong()
                                     .color(palette.on_surface),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
 
                             egui::Grid::new("slot_editor_hotkeys_grid")
                                 .num_columns(2)
-                                .spacing([10.0, 6.0])
+                                .spacing([10.0, 4.0])
                                 .min_col_width(label_w)
                                 .show(ui, |ui| {
                                     ui.label("Global Hotkey");
-                                    ui.horizontal_wrapped(|ui| {
+                                    ui.horizontal(|ui| {
                                         let listening = self.capturing_hotkey
                                             == Some(HotkeyCaptureTarget::SlotGlobal);
                                         if theme::hotkey_recorder(
@@ -188,7 +191,7 @@ impl SoundboardApp {
                                         }
                                         if theme::pill_button(
                                             ui,
-                                            egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                            egui::RichText::new("Clear").size(TYPE_LABEL_LG),
                                             palette.surface_container_high,
                                             palette.on_surface,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -206,7 +209,7 @@ impl SoundboardApp {
                                     ui.end_row();
 
                                     ui.label("Local Hotkey");
-                                    ui.horizontal_wrapped(|ui| {
+                                    ui.horizontal(|ui| {
                                         let listening = self.capturing_hotkey
                                             == Some(HotkeyCaptureTarget::SlotLocal);
                                         if theme::hotkey_recorder(
@@ -232,7 +235,7 @@ impl SoundboardApp {
                                         }
                                         if theme::pill_button(
                                             ui,
-                                            egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                            egui::RichText::new("Clear").size(TYPE_LABEL_LG),
                                             palette.surface_container_high,
                                             palette.on_surface,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -263,7 +266,7 @@ impl SoundboardApp {
                             );
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
 
                         // Card 3: Playback & Chaining
                         theme::section_card_frame(palette).show(ui, |ui| {
@@ -275,7 +278,7 @@ impl SoundboardApp {
                                     .strong()
                                     .color(palette.on_surface),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
 
                             let mut trigger_candidates: Vec<(String, String)> = Vec::new();
                             for p in &self.config.pages {
@@ -300,7 +303,7 @@ impl SoundboardApp {
 
                             egui::Grid::new("slot_editor_playback_grid")
                                 .num_columns(2)
-                                .spacing([10.0, 6.0])
+                                .spacing([10.0, 4.0])
                                 .min_col_width(label_w)
                                 .show(ui, |ui| {
                                     ui.label("Volume");
@@ -344,7 +347,7 @@ impl SoundboardApp {
                                 });
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
 
                         // Card 4: Pad Color
                         theme::section_card_frame(palette).show(ui, |ui| {
@@ -355,7 +358,7 @@ impl SoundboardApp {
                                     .strong()
                                     .color(palette.on_surface),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
 
                             ui.horizontal_wrapped(|ui| {
                                 let presets: [[u8; 4]; 6] = [
@@ -394,7 +397,7 @@ impl SoundboardApp {
                                         ui.color_edit_button_srgba_unmultiplied(rgba);
                                         if theme::pill_button(
                                             ui,
-                                            egui::RichText::new("Reset").size(TYPE_LABEL_SM),
+                                            egui::RichText::new("Reset").size(TYPE_LABEL_LG),
                                             palette.surface_container_high,
                                             palette.on_surface,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -407,7 +410,7 @@ impl SoundboardApp {
                                     None => {
                                         if theme::pill_button(
                                             ui,
-                                            egui::RichText::new("Custom...").size(TYPE_LABEL_SM),
+                                            egui::RichText::new("Custom...").size(TYPE_LABEL_LG),
                                             palette.surface_container_high,
                                             palette.on_surface,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -429,7 +432,7 @@ impl SoundboardApp {
                                 .corner_radius(egui::CornerRadius::same(SHAPE_MD))
                                 .inner_margin(egui::Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
-                                    ui.set_width((content_w - 20.0).max(120.0));
+                                    ui.set_width((content_w - 22.0).max(120.0));
                                     ui.label(
                                         egui::RichText::new(err)
                                             .size(TYPE_BODY_SM)
@@ -438,15 +441,15 @@ impl SoundboardApp {
                                 });
                         }
 
-                        ui.add_space(6.0);
+                        ui.add_space(2.0);
                         ui.separator();
-                        ui.set_width(content_w);
-                        if ui.available_width() >= 280.0 {
+                        if ui.available_width() >= 340.0 {
                             ui.horizontal(|ui| {
                                 if editor.slot_id.is_some()
-                                    && theme::pill_button(
+                                    && theme::pill_button_sized(
                                         ui,
-                                        "Clear Slot",
+                                        egui::RichText::new("Clear Slot").size(14.5).strong(),
+                                        egui::vec2(108.0, 38.0),
                                         palette.error_container,
                                         palette.on_error_container,
                                         egui::Stroke::new(1.0, palette.error),
@@ -458,9 +461,10 @@ impl SoundboardApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if theme::pill_button(
+                                        if theme::pill_button_sized(
                                             ui,
-                                            "Cancel",
+                                            egui::RichText::new("Cancel").size(14.5).strong(),
+                                            egui::vec2(96.0, 38.0),
                                             palette.surface_container,
                                             palette.on_surface_variant,
                                             egui::Stroke::new(1.0, palette.outline_variant),
@@ -469,9 +473,10 @@ impl SoundboardApp {
                                         {
                                             keep_open = false;
                                         }
-                                        if theme::pill_button(
+                                        if theme::pill_button_sized(
                                             ui,
-                                            egui::RichText::new("Save").strong(),
+                                            egui::RichText::new("Save").size(14.5).strong(),
+                                            egui::vec2(96.0, 38.0),
                                             palette.primary,
                                             palette.on_primary,
                                             egui::Stroke::NONE,
@@ -485,9 +490,10 @@ impl SoundboardApp {
                             });
                         } else {
                             ui.horizontal_wrapped(|ui| {
-                                if theme::pill_button(
+                                if theme::pill_button_sized(
                                     ui,
-                                    egui::RichText::new("Save").strong(),
+                                    egui::RichText::new("Save").size(14.5).strong(),
+                                    egui::vec2(96.0, 38.0),
                                     palette.primary,
                                     palette.on_primary,
                                     egui::Stroke::NONE,
@@ -497,9 +503,10 @@ impl SoundboardApp {
                                     save_requested = true;
                                 }
                                 if editor.slot_id.is_some()
-                                    && theme::pill_button(
+                                    && theme::pill_button_sized(
                                         ui,
-                                        "Clear Slot",
+                                        egui::RichText::new("Clear Slot").size(14.5).strong(),
+                                        egui::vec2(108.0, 38.0),
                                         palette.error_container,
                                         palette.on_error_container,
                                         egui::Stroke::new(1.0, palette.error),
@@ -508,9 +515,10 @@ impl SoundboardApp {
                                 {
                                     clear_requested = true;
                                 }
-                                if theme::pill_button(
+                                if theme::pill_button_sized(
                                     ui,
-                                    "Cancel",
+                                    egui::RichText::new("Cancel").size(14.5).strong(),
+                                    egui::vec2(96.0, 38.0),
                                     palette.surface_container,
                                     palette.on_surface_variant,
                                     egui::Stroke::new(1.0, palette.outline_variant),
@@ -601,9 +609,10 @@ impl SoundboardApp {
 
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                egui::RichText::new("Apply").strong(),
+                                egui::RichText::new("Apply").size(14.5).strong(),
+                                egui::vec2(96.0, 38.0),
                                 palette.primary,
                                 palette.on_primary,
                                 egui::Stroke::NONE,
@@ -612,9 +621,10 @@ impl SoundboardApp {
                             {
                                 apply_requested = true;
                             }
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                "Delete Page",
+                                egui::RichText::new("Delete Page").size(14.5).strong(),
+                                egui::vec2(108.0, 38.0),
                                 palette.error_container,
                                 palette.on_error_container,
                                 egui::Stroke::new(1.0, palette.error),
@@ -623,9 +633,10 @@ impl SoundboardApp {
                             {
                                 delete_requested = true;
                             }
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                "Cancel",
+                                egui::RichText::new("Cancel").size(14.5).strong(),
+                                egui::vec2(96.0, 38.0),
                                 palette.surface_container,
                                 palette.on_surface_variant,
                                 egui::Stroke::new(1.0, palette.outline_variant),
@@ -677,12 +688,14 @@ impl SoundboardApp {
         let max_w = (avail.width() - 24.0).max(260.0);
         let max_h = (avail.height() - 56.0).max(120.0);
 
+        let modal_w = 520.0_f32.min(max_w);
+
         egui::Window::new("Missing Audio Files")
             .collapsible(false)
-            .resizable(true)
+            .resizable(false)
             .frame(theme::modal_frame(palette))
-            .default_width(520.0_f32.min(max_w))
-            .max_width(max_w)
+            .min_width(modal_w)
+            .max_width(modal_w)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
@@ -705,9 +718,10 @@ impl SoundboardApp {
                         }
 
                         ui.horizontal_wrapped(|ui| {
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                "Locate Folder...",
+                                egui::RichText::new("Locate Folder...").size(14.5).strong(),
+                                egui::vec2(0.0, 38.0),
                                 palette.primary,
                                 palette.on_primary,
                                 egui::Stroke::NONE,
@@ -717,9 +731,10 @@ impl SoundboardApp {
                             {
                                 relocate_folder = Some(folder);
                             }
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                "Close",
+                                egui::RichText::new("Close").size(14.5).strong(),
+                                egui::vec2(112.0, 38.0),
                                 palette.surface_container,
                                 palette.on_surface_variant,
                                 egui::Stroke::new(1.0, palette.outline_variant),
@@ -755,7 +770,15 @@ impl SoundboardApp {
                                                     .color(palette.on_surface_variant),
                                                 );
                                             });
-                                            if ui.button("Relink...").clicked()
+                                            if theme::pill_button(
+                                                ui,
+                                                egui::RichText::new("Relink...")
+                                                    .size(TYPE_LABEL_LG),
+                                                palette.surface_container_high,
+                                                palette.on_surface,
+                                                egui::Stroke::new(1.0, palette.outline_variant),
+                                            )
+                                            .clicked()
                                                 && let Some(new_path) = Self::pick_audio_file()
                                             {
                                                 relink_target =
@@ -877,9 +900,10 @@ impl SoundboardApp {
                             } else {
                                 (palette.primary, palette.on_primary, egui::Stroke::NONE)
                             };
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                egui::RichText::new(confirm_label).strong(),
+                                egui::RichText::new(confirm_label).size(14.5).strong(),
+                                egui::vec2(96.0, 38.0),
                                 fill,
                                 fg,
                                 stroke,
@@ -888,9 +912,10 @@ impl SoundboardApp {
                             {
                                 confirm_clicked = true;
                             }
-                            if theme::pill_button(
+                            if theme::pill_button_sized(
                                 ui,
-                                "Cancel",
+                                egui::RichText::new("Cancel").size(14.5).strong(),
+                                egui::vec2(96.0, 38.0),
                                 palette.surface_container,
                                 palette.on_surface_variant,
                                 egui::Stroke::new(1.0, palette.outline_variant),
