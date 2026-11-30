@@ -42,6 +42,13 @@ impl SoundboardApp {
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
                     .show(ui, |ui| {
+                        theme::overline_label(
+                            ui,
+                            "WINDOW · MULTI-OUTPUT & MIC PASSTHROUGH",
+                            palette,
+                        );
+                        ui.add_space(4.0);
+
                         theme::section_card_frame(palette).show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new("Multi-Output Playback")
@@ -151,8 +158,11 @@ impl SoundboardApp {
                             ui.add_space(4.0);
 
                             ui.horizontal_wrapped(|ui| {
-                                ui.checkbox(&mut next_pt_enabled, "Enable Passthrough");
-                                ui.checkbox(&mut next_pt_muted, "Mute Mic");
+                                theme::m3_switch(ui, &mut next_pt_enabled, palette);
+                                ui.label("Enable Passthrough");
+                                ui.add_space(8.0);
+                                theme::m3_switch(ui, &mut next_pt_muted, palette);
+                                ui.label("Mute Mic");
                             });
 
                             ui.horizontal_wrapped(|ui| {
@@ -250,13 +260,19 @@ impl SoundboardApp {
                                     });
                             });
 
-                            let vol_resp = ui.add(
-                                egui::Slider::new(&mut next_pt_vol, 0.0..=1.0)
-                                    .text("Passthrough Volume")
-                                    .custom_formatter(|v, _| {
-                                        format!("{}%", (v * 100.0).round() as u32)
-                                    }),
-                            );
+                            let vol_resp = ui
+                                .horizontal_wrapped(|ui| {
+                                    ui.label("Passthrough Volume:");
+                                    theme::m3_capsule_slider(
+                                        ui,
+                                        &mut next_pt_vol,
+                                        0.0..=1.0,
+                                        150.0,
+                                        22.0,
+                                        palette,
+                                    )
+                                })
+                                .inner;
                             if vol_resp.drag_stopped()
                                 || (vol_resp.changed() && !vol_resp.dragged())
                             {

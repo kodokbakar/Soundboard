@@ -117,6 +117,7 @@ pub fn build_native_options(window: Option<&WindowGeometry>) -> eframe::NativeOp
 
     eframe::NativeOptions {
         viewport,
+        persist_window: false,
         ..Default::default()
     }
 }
@@ -315,6 +316,7 @@ mod tests {
     #[test]
     fn build_native_options_applies_defaults_and_saved_geometry() {
         let default_opts = build_native_options(None);
+        assert!(!default_opts.persist_window);
         assert_eq!(
             default_opts.viewport.inner_size,
             Some(egui::vec2(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT))

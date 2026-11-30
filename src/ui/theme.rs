@@ -10,8 +10,8 @@ pub const SHAPE_XL: u8 = 28;
 pub const SHAPE_PILL: u8 = 255;
 
 pub const TYPE_HEADLINE_SM: f32 = 20.0;
+pub const TYPE_TITLE_LG: f32 = 16.0;
 pub const TYPE_TITLE_MD: f32 = 15.0;
-pub const TYPE_TITLE_SM: f32 = 13.5;
 pub const TYPE_BODY_MD: f32 = 13.0;
 pub const TYPE_BODY_SM: f32 = 11.5;
 pub const TYPE_LABEL_LG: f32 = 13.0;
@@ -32,6 +32,8 @@ pub struct M3Palette {
     pub on_tertiary: egui::Color32,
     pub tertiary_container: egui::Color32,
     pub on_tertiary_container: egui::Color32,
+    pub positive_container: egui::Color32,
+    pub on_positive_container: egui::Color32,
     pub error: egui::Color32,
     pub on_error: egui::Color32,
     pub error_container: egui::Color32,
@@ -72,6 +74,8 @@ pub const DARK_PALETTE: M3Palette = M3Palette {
     on_tertiary: egui::Color32::from_rgb(0x16, 0x33, 0x49),
     tertiary_container: egui::Color32::from_rgb(0x2E, 0x49, 0x61),
     on_tertiary_container: egui::Color32::from_rgb(0xCE, 0xE5, 0xFF),
+    positive_container: egui::Color32::from_rgb(0x13, 0x4D, 0x3D),
+    on_positive_container: egui::Color32::from_rgb(0xA6, 0xF4, 0xD6),
     error: egui::Color32::from_rgb(0xFF, 0xB4, 0xAB),
     on_error: egui::Color32::from_rgb(0x69, 0x00, 0x05),
     error_container: egui::Color32::from_rgb(0x93, 0x00, 0x0A),
@@ -80,7 +84,7 @@ pub const DARK_PALETTE: M3Palette = M3Palette {
     on_warning: egui::Color32::from_rgb(0x3E, 0x2E, 0x00),
     warning_container: egui::Color32::from_rgb(0x59, 0x43, 0x00),
     on_warning_container: egui::Color32::from_rgb(0xFF, 0xE0, 0x8E),
-    surface: egui::Color32::from_rgb(0x0F, 0x14, 0x14),
+    surface: egui::Color32::from_rgb(0x0E, 0x15, 0x14),
     on_surface: egui::Color32::from_rgb(0xDF, 0xE3, 0xE2),
     surface_variant: egui::Color32::from_rgb(0x3F, 0x49, 0x47),
     on_surface_variant: egui::Color32::from_rgb(0xBE, 0xC9, 0xC6),
@@ -112,6 +116,8 @@ pub const LIGHT_PALETTE: M3Palette = M3Palette {
     on_tertiary: egui::Color32::WHITE,
     tertiary_container: egui::Color32::from_rgb(0xCE, 0xE5, 0xFF),
     on_tertiary_container: egui::Color32::from_rgb(0x00, 0x1D, 0x32),
+    positive_container: egui::Color32::from_rgb(0xBE, 0xEF, 0xD8),
+    on_positive_container: egui::Color32::from_rgb(0x06, 0x37, 0x26),
     error: egui::Color32::from_rgb(0xBA, 0x1A, 0x1A),
     on_error: egui::Color32::WHITE,
     error_container: egui::Color32::from_rgb(0xFF, 0xDA, 0xD6),
@@ -301,6 +307,226 @@ pub fn modal_frame(palette: &M3Palette) -> egui::Frame {
         .shadow(egui::Shadow::NONE)
 }
 
+pub fn overline_label(ui: &mut egui::Ui, text: &str, palette: &M3Palette) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(10.5)
+            .monospace()
+            .strong()
+            .color(palette.on_surface_variant),
+    );
+}
+
+pub fn m3_switch(ui: &mut egui::Ui, checked: &mut bool, palette: &M3Palette) -> egui::Response {
+    let desired_size = egui::vec2(44.0, 24.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *checked);
+        let radius = rect.height() * 0.5;
+        let track_fill = if *checked {
+            palette.primary
+        } else {
+            palette.surface_container_highest
+        };
+        let track_stroke = if *checked {
+            egui::Stroke::NONE
+        } else {
+            egui::Stroke::new(1.5, palette.outline)
+        };
+        ui.painter().rect(
+            rect,
+            radius,
+            track_fill,
+            track_stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        let thumb_radius = egui::lerp(7.0..=9.0, how_on);
+        let center_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let thumb_fill = if *checked {
+            palette.on_primary
+        } else {
+            palette.outline
+        };
+        ui.painter().circle_filled(
+            egui::pos2(center_x, rect.center().y),
+            thumb_radius,
+            thumb_fill,
+        );
+    }
+    response
+}
+
+pub fn m3_capsule_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    width: f32,
+    height: f32,
+    palette: &M3Palette,
+) -> egui::Response {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(f32::EPSILON);
+    let desired_size = egui::vec2(width, height);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click_and_drag());
+
+    if let Some(pos) = response.interact_pointer_pos()
+        && (response.dragged() || response.clicked())
+    {
+        let t = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let next = (min + t * span).clamp(min, max);
+        if (next - *value).abs() > f32::EPSILON {
+            *value = next;
+            response.mark_changed();
+        }
+    }
+
+    if response.hovered() {
+        let scroll_y = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 0.0 {
+            let step = (scroll_y / 120.0) * 0.05 * span;
+            let next = (*value + step).clamp(min, max);
+            if (next - *value).abs() > f32::EPSILON {
+                *value = next;
+                response.mark_changed();
+            }
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let t = ((*value - min) / span).clamp(0.0, 1.0);
+        let outer_radius = rect.height() * 0.5;
+        ui.painter().rect(
+            rect,
+            outer_radius,
+            palette.surface_container_highest,
+            egui::Stroke::new(1.0, palette.outline_variant),
+            egui::StrokeKind::Inside,
+        );
+
+        let inset = ((rect.height() - 16.0).max(4.0)) * 0.5;
+        let inner_max_rect = rect.shrink(inset);
+        let inner_w = (inner_max_rect.width() * t).max(if t > 0.0 {
+            inner_max_rect.height()
+        } else {
+            0.0
+        });
+        if inner_w > 0.5 {
+            let fill_rect = egui::Rect::from_min_size(
+                inner_max_rect.min,
+                egui::vec2(inner_w.min(inner_max_rect.width()), inner_max_rect.height()),
+            );
+            ui.painter()
+                .rect_filled(fill_rect, fill_rect.height() * 0.5, palette.primary);
+        }
+
+        let pct = ((*value / max.max(f32::EPSILON)) * 100.0).round() as u32;
+        let text = format!("{pct}%");
+        let text_color = if inner_w >= 34.0 {
+            palette.on_primary
+        } else {
+            palette.on_surface
+        };
+        let text_pos = if inner_w >= 34.0 {
+            egui::pos2(inner_max_rect.left() + inner_w - 6.0, rect.center().y)
+        } else {
+            egui::pos2(rect.right() - 8.0, rect.center().y)
+        };
+        ui.painter().text(
+            text_pos,
+            egui::Align2::RIGHT_CENTER,
+            text,
+            egui::FontId::monospace(10.5),
+            text_color,
+        );
+    }
+
+    response
+}
+
+pub fn draw_dashed_rounded_rect(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    corner_radius: f32,
+    stroke: egui::Stroke,
+    dash_len: f32,
+    gap_len: f32,
+) {
+    let r = corner_radius
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let mut points = Vec::new();
+    let corner_steps = 4usize;
+
+    let add_arc = |pts: &mut Vec<egui::Pos2>, center: egui::Pos2, start_deg: f32, end_deg: f32| {
+        for i in 0..=corner_steps {
+            let t = i as f32 / corner_steps as f32;
+            let rad = (start_deg + (end_deg - start_deg) * t).to_radians();
+            pts.push(egui::pos2(
+                center.x + r * rad.cos(),
+                center.y + r * rad.sin(),
+            ));
+        }
+    };
+
+    add_arc(
+        &mut points,
+        egui::pos2(rect.left() + r, rect.top() + r),
+        180.0,
+        270.0,
+    );
+    add_arc(
+        &mut points,
+        egui::pos2(rect.right() - r, rect.top() + r),
+        270.0,
+        360.0,
+    );
+    add_arc(
+        &mut points,
+        egui::pos2(rect.right() - r, rect.bottom() - r),
+        0.0,
+        90.0,
+    );
+    add_arc(
+        &mut points,
+        egui::pos2(rect.left() + r, rect.bottom() - r),
+        90.0,
+        180.0,
+    );
+    if let Some(&first) = points.first() {
+        points.push(first);
+    }
+
+    let step = (dash_len + gap_len).max(1.0);
+    let mut dist = 0.0_f32;
+    for seg in points.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let len = a.distance(b);
+        if len <= f32::EPSILON {
+            continue;
+        }
+        let dir = (b - a) / len;
+        let mut cur = 0.0_f32;
+        while cur < len {
+            let phase = (dist + cur) % step;
+            if phase < dash_len {
+                let draw_end = (cur + (dash_len - phase)).min(len);
+                painter.line_segment([a + dir * cur, a + dir * draw_end], stroke);
+                cur = draw_end;
+            } else {
+                cur = (cur + (step - phase)).min(len);
+            }
+        }
+        dist += len;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +548,9 @@ mod tests {
             );
             assert!(
                 contrast_ratio(palette.tertiary_container, palette.on_tertiary_container) >= 4.5
+            );
+            assert!(
+                contrast_ratio(palette.positive_container, palette.on_positive_container) >= 4.5
             );
             assert!(contrast_ratio(palette.error_container, palette.on_error_container) >= 4.5);
             assert!(contrast_ratio(palette.warning_container, palette.on_warning_container) >= 4.5);

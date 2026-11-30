@@ -31,6 +31,13 @@ impl SoundboardApp {
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
                     .show(ui, |ui| {
+                        theme::overline_label(
+                            ui,
+                            &format!("MODAL · EDIT SOUND SLOT #{}", editor.cell_index + 1),
+                            palette,
+                        );
+                        ui.add_space(4.0);
+
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Label:");
                             ui.text_edit_singleline(&mut editor.label);
@@ -107,14 +114,26 @@ impl SoundboardApp {
                             .color(palette.on_surface_variant),
                         );
 
-                        ui.add(
-                            egui::Slider::new(&mut editor.volume, 0.0..=1.0)
-                                .text("Volume")
-                                .custom_formatter(|v, _| format!("{}%", (v * 100.0).round() as u32)),
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Volume:");
+                            theme::m3_capsule_slider(
+                                ui,
+                                &mut editor.volume,
+                                0.0..=1.0,
+                                150.0,
+                                22.0,
+                                palette,
+                            );
+                        });
 
-                        ui.checkbox(&mut editor.looped, "Loop playback");
-                        ui.checkbox(&mut editor.stop_others_on_play, "Stop other sounds on play");
+                        ui.horizontal(|ui| {
+                            theme::m3_switch(ui, &mut editor.looped, palette);
+                            ui.label("Loop playback");
+                        });
+                        ui.horizontal(|ui| {
+                            theme::m3_switch(ui, &mut editor.stop_others_on_play, palette);
+                            ui.label("Stop other sounds on play");
+                        });
 
                         let mut trigger_candidates: Vec<(String, String)> = Vec::new();
                         for p in &self.config.pages {
@@ -154,6 +173,37 @@ impl SoundboardApp {
 
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Pad Color:");
+                            let presets: [[u8; 4]; 6] = [
+                                [0x00, 0x6A, 0x62, 0xFF],
+                                [0x2E, 0x5B, 0x88, 0xFF],
+                                [0x6B, 0x4C, 0x9A, 0xFF],
+                                [0x9A, 0x4C, 0x2E, 0xFF],
+                                [0x8E, 0x6D, 0x10, 0xFF],
+                                [0x2B, 0x6E, 0x4A, 0xFF],
+                            ];
+                            for rgba in presets {
+                                let col = egui::Color32::from_rgba_unmultiplied(
+                                    rgba[0], rgba[1], rgba[2], rgba[3],
+                                );
+                                let selected = editor.color == Some(rgba);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(26.0, 26.0),
+                                    egui::Sense::click(),
+                                );
+                                if ui.is_rect_visible(rect) {
+                                    ui.painter().circle_filled(rect.center(), 11.0, col);
+                                    if selected {
+                                        ui.painter().circle_stroke(
+                                            rect.center(),
+                                            12.5,
+                                            egui::Stroke::new(2.0, palette.primary),
+                                        );
+                                    }
+                                }
+                                if resp.clicked() {
+                                    editor.color = Some(rgba);
+                                }
+                            }
                             match &mut editor.color {
                                 Some(rgba) => {
                                     ui.color_edit_button_srgba_unmultiplied(rgba);
@@ -162,7 +212,7 @@ impl SoundboardApp {
                                     }
                                 }
                                 None => {
-                                    if ui.button("Set Color").clicked() {
+                                    if ui.button("Custom...").clicked() {
                                         editor.color = Some([0x00, 0x6A, 0x62, 0xFF]);
                                     }
                                 }
@@ -265,6 +315,8 @@ impl SoundboardApp {
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
                     .show(ui, |ui| {
+                        theme::overline_label(ui, "MODAL · PAGE SETTINGS", palette);
+                        ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Name:");
                             ui.text_edit_singleline(&mut ps.name);
