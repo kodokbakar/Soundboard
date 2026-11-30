@@ -2143,3 +2143,89 @@ fn phase6_1_round3_edit_button_center_play_and_inline_pause_stop_controls() {
     assert!(!app.playing_slots.contains(&slot_id));
     assert_eq!(controls.lock().unwrap().players.len(), 1);
 }
+
+#[test]
+fn phase6_1_round4_grid_cells_uniform_size_and_strict_row_col_alignment() {
+    let dir = TempDirGuard::new("phase6-1-round4-grid-align");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+
+    // Mix states across cells: playing with 6 chips, paused, missing, idle, and empty cells.
+    app.assign_audio_file_to_cell(p0, 0, sound_path.clone());
+    app.assign_audio_file_to_cell(p0, 1, sound_path.clone());
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("nonexistent_missing_audio.wav"));
+    app.assign_audio_file_to_cell(p0, 5, sound_path);
+
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+    let s1_id = app.config.pages[p0].slots[1].id.clone();
+    if let Some(s0) = app.config.pages[p0].slots.get_mut(0) {
+        s0.label = "Very Long Sound Pad Title That Wraps Cleanly".to_string();
+        s0.looped = true;
+        s0.stop_others_on_play = true;
+        s0.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Ctrl+Shift+F8"));
+        s0.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    }
+    app.playing_slots.insert(s0_id);
+    app.playing_slots.insert(s1_id.clone());
+    app.paused_slots.insert(s1_id);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    let rects: Vec<egui::Rect> = (0..12_u16)
+        .map(|cell_idx| {
+            ctx.read_response(egui::Id::unique(("pad_card", p0, cell_idx)))
+                .unwrap_or_else(|| panic!("missing pad_card response for cell {cell_idx}"))
+                .rect
+        })
+        .collect();
+
+    let base_size = rects[0].size();
+    assert!(base_size.x > 180.0 && base_size.y > 140.0);
+    for (idx, r) in rects.iter().enumerate() {
+        assert!(
+            (r.width() - base_size.x).abs() <= 0.5 && (r.height() - base_size.y).abs() <= 0.5,
+            "cell {idx} size {:?} differs from cell 0 size {:?}",
+            r.size(),
+            base_size
+        );
+    }
+
+    // Strict row Y alignment across all 4 columns in each row.
+    for row in 0..3 {
+        let row_top = rects[row * 4].top();
+        for col in 1..4 {
+            let r = rects[row * 4 + col];
+            assert!(
+                (r.top() - row_top).abs() <= 0.5,
+                "row {row} col {col} top {} differs from row_top {row_top}",
+                r.top()
+            );
+        }
+    }
+
+    // Strict column X alignment across all 3 rows in each column.
+    for col in 0..4 {
+        let col_left = rects[col].left();
+        for row in 1..3 {
+            let r = rects[row * 4 + col];
+            assert!(
+                (r.left() - col_left).abs() <= 0.5,
+                "row {row} col {col} left {} differs from col_left {col_left}",
+                r.left()
+            );
+        }
+    }
+}
