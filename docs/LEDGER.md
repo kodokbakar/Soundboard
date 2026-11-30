@@ -25,6 +25,7 @@
 | `phase-6` | Phase 6 — Portability, UX Polish & Extensibility (v0.8 — Beta) | `integrator` | `main` (merged `feat/phase6-portability-ux`) | `DONE` | Merged `4fa8be9` → `6a7540a`; `tester` PASS (93 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-6.1-roadmap` | Document explicit Phase 6.1 Material 3 Expressive UI Redesign spec (Variant A top bar, Teal palette, Dark/Light/System) in `ROADMAP.md` | `integrator` | `main` (merged `docs/phase6-1-roadmap`) | `DONE` | Merged `b21e9e4` → `c1e9f87`; `ROADMAP.md` updated on `main`; FigCraft spec saved (`Soundboard-App.figcraft`) |
 | `phase-6.1` | Phase 6.1 — Material 3 Expressive UI Redesign (Variant A) | `integrator` | `main` (merged `feat/phase6-1-m3e-redesign`) | `DONE` | Merged `5b54219` → `c592ced`; `tester` PASS (110 tests), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test` pass on `main`; comprehensive `DESIGN.md` in tree |
+| `phase-7` | Phase 7 — Stability Hardening & `v1.0.0` Release | `planner` / `developer` / `tester` / `reviewer` | `feat/phase7-hardening` (`../soundboard-KB-wt/phase-7-hardening`), `docs/phase7-release` (`../soundboard-KB-wt/phase-7-docs`) | `WIP` | Claimed; `explorer` audit complete; planning runtime resilience, tests, `v1.0.0` release build, `README.md`, and QA matrix |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
