@@ -24,7 +24,7 @@
 | `sync-agents-md` | Align `AGENTS.md` §1 Project Profile with current Rust codebase state on `main` (explicit human authorization) | `developer` | `main` (direct commit) | `DONE` | Commit `fee94d4`; `fmt`/`check`/`clippy -D warnings`/`test` (81 passed)/`build` pass on `main` |
 | `phase-6` | Phase 6 — Portability, UX Polish & Extensibility (v0.8 — Beta) | `integrator` | `main` (merged `feat/phase6-portability-ux`) | `DONE` | Merged `4fa8be9` → `6a7540a`; `tester` PASS (93 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-6.1-roadmap` | Document explicit Phase 6.1 Material 3 Expressive UI Redesign spec (Variant A top bar, Teal palette, Dark/Light/System) in `ROADMAP.md` | `integrator` | `main` (merged `docs/phase6-1-roadmap`) | `DONE` | Merged `b21e9e4` → `c1e9f87`; `ROADMAP.md` updated on `main`; FigCraft spec saved (`Soundboard-App.figcraft`) |
-| `phase-6.1` | Phase 6.1 — Material 3 Expressive UI Redesign (Variant A) | `developer` / `tester` / `reviewer` | `feat/phase6-1-m3e-redesign` (`../soundboard-KB-wt/phase-6.1`) | `WIP` | Round 4 (`a763f6b`): deterministic `ui.vertical`/`ui.horizontal` + `ui.new_child` grid layout & bottom-packed chips; `tester` PASS (104 tests), `reviewer` APPROVE; awaiting manual re-check & merge approval |
+| `phase-6.1` | Phase 6.1 — Material 3 Expressive UI Redesign (Variant A) | `developer` / `tester` / `reviewer` | `feat/phase6-1-m3e-redesign` (`../soundboard-KB-wt/phase-6.1`) | `WIP` | Round 5 (`28e9706`): fixed non-shifting/unclipped pad metadata chips, uniform `34px` Top App Bar & `32px` Page Tabs sizing; `tester` PASS (105 tests), `reviewer` APPROVE; awaiting manual re-check & merge approval |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
