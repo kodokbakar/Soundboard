@@ -1,4 +1,4 @@
-use std::fs;
+﻿use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2010,4 +2010,136 @@ fn phase6_1_full_card_click_center_plays_and_footer_chips_do_not_overlap() {
         |ui| app.render_ui(ui),
     );
     out.textures_delta.clear();
+}
+
+#[test]
+fn phase6_1_round3_edit_button_center_play_and_inline_pause_stop_controls() {
+    let dir = TempDirGuard::new("phase6-1-round3-pad-controls");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let click_at = |app: &mut SoundboardApp, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+        }
+    };
+
+    // Warm up one frame and locate pad 0's exact rect from painted shapes.
+    let mut warm_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    warm_out.textures_delta.clear();
+
+    let pad0_rect = warm_out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.rect.width() > 200.0
+                    && r.rect.width() < 300.0
+                    && r.rect.height() > 140.0
+                    && r.rect.height() < 300.0
+                    && r.rect.min.x < 40.0
+                    && r.rect.min.y < 200.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .next()
+        .expect("pad 0 rect should be painted");
+    let inner = pad0_rect.shrink2(egui::vec2(14.0, 12.0));
+
+    // 1. Clicking top-right Edit button opens slot_editor without playing audio.
+    let edit_pos = egui::pos2(inner.right() - 14.0, inner.top() + 12.0);
+    click_at(&mut app, edit_pos);
+    app.poll_audio_events();
+    assert!(
+        app.slot_editor.is_some(),
+        "Edit button click must open slot_editor"
+    );
+    assert!(
+        !app.playing_slots.contains(&slot_id),
+        "Edit button click must not start playback"
+    );
+    assert_eq!(controls.lock().unwrap().players.len(), 0);
+
+    // Close slot_editor before testing card playback.
+    app.slot_editor = None;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    // 2. Clicking dead-center of assigned pad starts playing without opening slot_editor.
+    click_at(&mut app, pad0_rect.center());
+    poll_until(&mut app, |a| a.playing_slots.contains(&slot_id));
+    assert!(app.slot_editor.is_none());
+    assert!(app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // Render one frame so active Pause/Stop inline controls are laid out.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    // 3. Clicking Pause/Resume toggles pause without re-triggering play_slot.
+    let pause_pos = egui::pos2(inner.right() - 64.0 + 15.0, inner.bottom() - 12.0);
+    click_at(&mut app, pause_pos);
+    poll_until(&mut app, |a| a.paused_slots.contains(&slot_id));
+    assert!(app.paused_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    click_at(&mut app, pause_pos);
+    poll_until(&mut app, |a| !a.paused_slots.contains(&slot_id));
+    assert!(app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // 4. Clicking Stop stops playback without re-triggering play_slot.
+    let stop_pos = egui::pos2(inner.right() - 64.0 + 34.0 + 15.0, inner.bottom() - 12.0);
+    click_at(&mut app, stop_pos);
+    poll_until(&mut app, |a| !a.playing_slots.contains(&slot_id));
+    assert!(!app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
 }
