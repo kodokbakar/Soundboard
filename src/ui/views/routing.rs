@@ -2,7 +2,9 @@ use eframe::egui;
 
 use crate::model::{INPUT_BUFFER_PRESETS, OUTPUT_BUFFER_PRESETS};
 use crate::ui::SoundboardApp;
-use crate::ui::theme::{self, M3Palette, TYPE_BODY_SM, TYPE_LABEL_SM, TYPE_TITLE_MD};
+use crate::ui::theme::{
+    self, M3Palette, SHAPE_MD, SHAPE_PILL, TYPE_BODY_SM, TYPE_LABEL_SM, TYPE_TITLE_MD,
+};
 
 impl SoundboardApp {
     pub(in crate::ui) fn render_routing_window(
@@ -15,6 +17,7 @@ impl SoundboardApp {
         }
 
         let mut open = self.routing_window_open;
+        let mut close_clicked = false;
         let mut next_primary = self.config.audio.output_device.clone();
         let mut toggle_extra: Option<String> = None;
         let mut next_output_buf = self.config.audio.output_buffer_frames;
@@ -29,14 +32,21 @@ impl SoundboardApp {
 
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
-        let max_h = (avail.height() - 56.0).max(120.0);
+        let max_h = (avail.height() - 32.0).max(120.0);
+
+        let default_pos = egui::pos2(
+            (avail.center().x - 230.0).max(avail.left() + 12.0),
+            (avail.center().y - 280.0).max(avail.top() + 8.0),
+        );
 
         egui::Window::new("Audio Routing & Passthrough")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
+            .default_pos(default_pos)
             .frame(theme::modal_frame(palette))
-            .default_width(440.0_f32.min(max_w))
+            .default_width(460.0_f32.min(max_w))
+            .default_height(max_h)
             .max_width(max_w)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -47,9 +57,13 @@ impl SoundboardApp {
                             "WINDOW · MULTI-OUTPUT & MIC PASSTHROUGH",
                             palette,
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
 
                         theme::section_card_frame(palette).show(ui, |ui| {
+                            let card_w = ui.available_width();
+                            let label_w = if card_w >= 320.0 { 132.0 } else { 96.0 };
+                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+
                             ui.label(
                                 egui::RichText::new("Multi-Output Playback")
                                     .size(TYPE_TITLE_MD)
@@ -58,31 +72,6 @@ impl SoundboardApp {
                             );
                             ui.add_space(4.0);
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Primary Output:");
-                                let primary_label = next_primary
-                                    .as_deref()
-                                    .or(self.active_output_device.as_deref())
-                                    .unwrap_or("System Default");
-                                egui::ComboBox::from_id_salt("routing_primary_output")
-                                    .selected_text(primary_label)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut next_primary,
-                                            None,
-                                            "System Default",
-                                        );
-                                        for dev in &self.available_devices {
-                                            ui.selectable_value(
-                                                &mut next_primary,
-                                                Some(dev.clone()),
-                                                dev,
-                                            );
-                                        }
-                                    });
-                            });
-
-                            ui.label("Additional Outputs:");
                             let primary_resolved = self
                                 .config
                                 .audio
@@ -95,48 +84,87 @@ impl SoundboardApp {
                                 .filter(|d| primary_resolved != Some(d.as_str()))
                                 .cloned()
                                 .collect();
-                            if other_outputs.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("No additional output devices detected.")
-                                        .size(TYPE_LABEL_SM)
-                                        .color(palette.on_surface_variant),
-                                );
-                            } else {
-                                for dev in &other_outputs {
-                                    let mut checked = self
-                                        .config
-                                        .audio
-                                        .extra_output_devices
-                                        .iter()
-                                        .any(|d| d == dev);
-                                    if ui.checkbox(&mut checked, dev).changed() {
-                                        toggle_extra = Some(dev.clone());
-                                    }
-                                }
-                            }
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Output Buffer Size:");
-                                let buf_label = next_output_buf
-                                    .map(|f| format!("{f} frames"))
-                                    .unwrap_or_else(|| "Auto (Default)".to_string());
-                                egui::ComboBox::from_id_salt("routing_output_buffer")
-                                    .selected_text(buf_label)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut next_output_buf,
-                                            None,
-                                            "Auto (Default)",
-                                        );
-                                        for &frames in OUTPUT_BUFFER_PRESETS {
+                            egui::Grid::new("routing_multi_output_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .min_col_width(label_w)
+                                .show(ui, |ui| {
+                                    ui.label("Primary Output");
+                                    let primary_label = next_primary
+                                        .as_deref()
+                                        .or(self.active_output_device.as_deref())
+                                        .unwrap_or("System Default");
+                                    egui::ComboBox::from_id_salt("routing_primary_output")
+                                        .width(ctrl_w.min(260.0))
+                                        .selected_text(primary_label)
+                                        .show_ui(ui, |ui| {
                                             ui.selectable_value(
-                                                &mut next_output_buf,
-                                                Some(frames),
-                                                format!("{frames} frames"),
+                                                &mut next_primary,
+                                                None,
+                                                "System Default",
                                             );
+                                            for dev in &self.available_devices {
+                                                ui.selectable_value(
+                                                    &mut next_primary,
+                                                    Some(dev.clone()),
+                                                    dev,
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+
+                                    ui.label("Additional Outputs");
+                                    ui.vertical(|ui| {
+                                        if other_outputs.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "No additional output devices detected.",
+                                                )
+                                                .size(TYPE_LABEL_SM)
+                                                .color(palette.on_surface_variant),
+                                            );
+                                        } else {
+                                            for dev in &other_outputs {
+                                                let mut checked = self
+                                                    .config
+                                                    .audio
+                                                    .extra_output_devices
+                                                    .iter()
+                                                    .any(|d| d == dev);
+                                                if ui.checkbox(&mut checked, dev).changed() {
+                                                    toggle_extra = Some(dev.clone());
+                                                }
+                                            }
                                         }
                                     });
-                            });
+                                    ui.end_row();
+
+                                    ui.label("Output Buffer Size");
+                                    let buf_label = next_output_buf
+                                        .map(|f| format!("{f} frames"))
+                                        .unwrap_or_else(|| "Auto (Default)".to_string());
+                                    egui::ComboBox::from_id_salt("routing_output_buffer")
+                                        .width(ctrl_w.min(260.0))
+                                        .selected_text(buf_label)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut next_output_buf,
+                                                None,
+                                                "Auto (Default)",
+                                            );
+                                            for &frames in OUTPUT_BUFFER_PRESETS {
+                                                ui.selectable_value(
+                                                    &mut next_output_buf,
+                                                    Some(frames),
+                                                    format!("{frames} frames"),
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+                                });
+
+                            ui.add_space(4.0);
                             ui.label(
                                 egui::RichText::new(
                                     "Note: Multiple OS output streams run on independent hardware clocks and may drift slightly.",
@@ -149,66 +177,164 @@ impl SoundboardApp {
                         ui.add_space(8.0);
 
                         theme::section_card_frame(palette).show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("Mic Input Passthrough")
-                                    .size(TYPE_TITLE_MD)
-                                    .strong()
-                                    .color(palette.on_surface),
-                            );
+                            let card_w = ui.available_width();
+                            let label_w = if card_w >= 320.0 { 132.0 } else { 96.0 };
+                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Mic Input Passthrough")
+                                        .size(TYPE_TITLE_MD)
+                                        .strong()
+                                        .color(palette.on_surface),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (badge_text, badge_fill, badge_fg, badge_stroke) =
+                                            if self.passthrough_active {
+                                                (
+                                                    "Active",
+                                                    palette.positive_container,
+                                                    palette.on_positive_container,
+                                                    egui::Stroke::NONE,
+                                                )
+                                            } else {
+                                                (
+                                                    "Inactive",
+                                                    palette.surface_container_highest,
+                                                    palette.on_surface_variant,
+                                                    egui::Stroke::new(1.0, palette.outline_variant),
+                                                )
+                                            };
+                                        egui::Frame::new()
+                                            .fill(badge_fill)
+                                            .stroke(badge_stroke)
+                                            .corner_radius(egui::CornerRadius::same(SHAPE_PILL))
+                                            .inner_margin(egui::Margin::symmetric(8, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(badge_text)
+                                                        .size(TYPE_LABEL_SM)
+                                                        .strong()
+                                                        .color(badge_fg),
+                                                );
+                                            });
+                                    },
+                                );
+                            });
                             ui.add_space(4.0);
 
-                            ui.horizontal_wrapped(|ui| {
-                                theme::m3_switch(ui, &mut next_pt_enabled, palette);
-                                ui.label("Enable Passthrough");
-                                ui.add_space(8.0);
-                                theme::m3_switch(ui, &mut next_pt_muted, palette);
-                                ui.label("Mute Mic");
-                            });
+                            egui::Grid::new("routing_passthrough_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .min_col_width(label_w)
+                                .show(ui, |ui| {
+                                    ui.label("Enable Passthrough");
+                                    theme::m3_switch(ui, &mut next_pt_enabled, palette);
+                                    ui.end_row();
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Input Device:");
-                                let in_label = next_pt_input
-                                    .as_deref()
-                                    .or(self.passthrough_active_input.as_deref())
-                                    .unwrap_or("System Default");
-                                egui::ComboBox::from_id_salt("routing_pt_input")
-                                    .selected_text(in_label)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut next_pt_input,
-                                            None,
-                                            "System Default",
-                                        );
-                                        for dev in &self.available_input_devices {
+                                    ui.label("Mute Mic");
+                                    theme::m3_switch(ui, &mut next_pt_muted, palette);
+                                    ui.end_row();
+
+                                    ui.label("Input Device");
+                                    let in_label = next_pt_input
+                                        .as_deref()
+                                        .or(self.passthrough_active_input.as_deref())
+                                        .unwrap_or("System Default");
+                                    egui::ComboBox::from_id_salt("routing_pt_input")
+                                        .width(ctrl_w.min(260.0))
+                                        .selected_text(in_label)
+                                        .show_ui(ui, |ui| {
                                             ui.selectable_value(
                                                 &mut next_pt_input,
-                                                Some(dev.clone()),
-                                                dev,
+                                                None,
+                                                "System Default",
                                             );
+                                            for dev in &self.available_input_devices {
+                                                ui.selectable_value(
+                                                    &mut next_pt_input,
+                                                    Some(dev.clone()),
+                                                    dev,
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+
+                                    ui.label("Target Output Devices");
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "When none selected, follows Soundboard outputs.",
+                                            )
+                                            .size(TYPE_LABEL_SM)
+                                            .color(palette.on_surface_variant),
+                                        );
+                                        if self.available_devices.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("No output devices detected.")
+                                                    .size(TYPE_LABEL_SM)
+                                                    .color(palette.on_surface_variant),
+                                            );
+                                        } else {
+                                            for dev in &self.available_devices {
+                                                let mut checked = self
+                                                    .config
+                                                    .audio
+                                                    .passthrough
+                                                    .output_devices
+                                                    .iter()
+                                                    .any(|d| d == dev);
+                                                if ui.checkbox(&mut checked, dev).changed() {
+                                                    toggle_pt_output = Some(dev.clone());
+                                                }
+                                            }
                                         }
                                     });
-                            });
+                                    ui.end_row();
 
-                            ui.label("Target Output Devices:");
-                            ui.label(
-                                egui::RichText::new(
-                                    "When none selected, follows Soundboard outputs.",
-                                )
-                                .size(TYPE_LABEL_SM)
-                                .color(palette.on_surface_variant),
-                            );
-                            for dev in &self.available_devices {
-                                let mut checked = self
-                                    .config
-                                    .audio
-                                    .passthrough
-                                    .output_devices
-                                    .iter()
-                                    .any(|d| d == dev);
-                                if ui.checkbox(&mut checked, dev).changed() {
-                                    toggle_pt_output = Some(dev.clone());
-                                }
-                            }
+                                    ui.label("Input Buffer Size");
+                                    let buf_label = next_pt_buf
+                                        .map(|f| format!("{f} frames"))
+                                        .unwrap_or_else(|| "Auto (Default)".to_string());
+                                    egui::ComboBox::from_id_salt("routing_pt_buffer")
+                                        .width(ctrl_w.min(260.0))
+                                        .selected_text(buf_label)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut next_pt_buf,
+                                                None,
+                                                "Auto (Default)",
+                                            );
+                                            for &frames in INPUT_BUFFER_PRESETS {
+                                                ui.selectable_value(
+                                                    &mut next_pt_buf,
+                                                    Some(frames),
+                                                    format!("{frames} frames"),
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+
+                                    ui.label("Passthrough Volume");
+                                    let vol_resp = theme::m3_capsule_slider(
+                                        ui,
+                                        &mut next_pt_vol,
+                                        0.0..=1.0,
+                                        150.0_f32.min(ctrl_w),
+                                        22.0,
+                                        palette,
+                                    );
+                                    if vol_resp.drag_stopped()
+                                        || (vol_resp.changed() && !vol_resp.dragged())
+                                    {
+                                        pt_vol_commit = true;
+                                    } else if vol_resp.changed() {
+                                        pt_vol_changed = true;
+                                    }
+                                    ui.end_row();
+                                });
 
                             let primary_resolved = self
                                 .config
@@ -228,59 +354,24 @@ impl SoundboardApp {
                                             .any(|d| d == p)
                                     }));
                             if routing_to_primary {
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Caution: Routing live mic to your primary speakers can cause audio feedback.",
-                                    )
-                                    .size(TYPE_BODY_SM)
-                                    .color(palette.warning),
-                                );
-                            }
-
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Input Buffer Size:");
-                                let buf_label = next_pt_buf
-                                    .map(|f| format!("{f} frames"))
-                                    .unwrap_or_else(|| "Auto (Default)".to_string());
-                                egui::ComboBox::from_id_salt("routing_pt_buffer")
-                                    .selected_text(buf_label)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(
-                                            &mut next_pt_buf,
-                                            None,
-                                            "Auto (Default)",
+                                ui.add_space(6.0);
+                                egui::Frame::new()
+                                    .fill(palette.warning_container)
+                                    .stroke(egui::Stroke::new(1.0, palette.warning))
+                                    .corner_radius(egui::CornerRadius::same(SHAPE_MD))
+                                    .inner_margin(egui::Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Caution: Routing live mic to your primary speakers can cause audio feedback.",
+                                            )
+                                            .size(TYPE_BODY_SM)
+                                            .color(palette.on_warning_container),
                                         );
-                                        for &frames in INPUT_BUFFER_PRESETS {
-                                            ui.selectable_value(
-                                                &mut next_pt_buf,
-                                                Some(frames),
-                                                format!("{frames} frames"),
-                                            );
-                                        }
                                     });
-                            });
-
-                            let vol_resp = ui
-                                .horizontal_wrapped(|ui| {
-                                    ui.label("Passthrough Volume:");
-                                    theme::m3_capsule_slider(
-                                        ui,
-                                        &mut next_pt_vol,
-                                        0.0..=1.0,
-                                        150.0,
-                                        22.0,
-                                        palette,
-                                    )
-                                })
-                                .inner;
-                            if vol_resp.drag_stopped()
-                                || (vol_resp.changed() && !vol_resp.dragged())
-                            {
-                                pt_vol_commit = true;
-                            } else if vol_resp.changed() {
-                                pt_vol_changed = true;
                             }
 
+                            ui.add_space(4.0);
                             ui.separator();
                             let status = if self.passthrough_active {
                                 "Active"
@@ -304,9 +395,28 @@ impl SoundboardApp {
                                 .color(palette.on_surface_variant),
                             );
                         });
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::pill_button(
+                                ui,
+                                "Close",
+                                palette.surface_container,
+                                palette.on_surface_variant,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
+                                close_clicked = true;
+                            }
+                        });
                     });
             });
 
+        if close_clicked {
+            open = false;
+        }
         self.routing_window_open = open;
 
         if next_primary != self.config.audio.output_device {

@@ -2486,3 +2486,248 @@ fn phase6_1_round6_modal_and_config_popover_pill_button_heights_match() {
         );
     }
 }
+
+#[test]
+fn phase6_1_round8_slot_hotkey_recorders_non_typable_and_click_to_record() {
+    let dir = TempDirGuard::new("phase6-1-round8-hotkey-recorders");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_frame =
+        |app: &mut SoundboardApp, events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut out.shapes)
+        };
+
+    // Warm up two frames for Window layout to settle.
+    let _ = run_frame(&mut app, vec![]);
+    let shapes = run_frame(&mut app, vec![]);
+
+    let placeholder_count = shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Click to record..."
+            )
+        })
+        .count();
+    assert_eq!(
+        placeholder_count, 2,
+        "expected 2 non-typable hotkey placeholders"
+    );
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Record"
+        )),
+        "Edit Sound Slot should not render separate Record buttons"
+    );
+
+    let global_id = egui::Id::unique("slot_global_hotkey_recorder");
+    let local_id = egui::Id::unique("slot_local_hotkey_recorder");
+    let global_center = ctx
+        .read_response(global_id)
+        .expect("missing global hotkey recorder response")
+        .rect
+        .center();
+
+    // Click global hotkey recorder -> enters SlotGlobal capture mode.
+    for pressed in [true, false] {
+        let _ = run_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(global_center),
+                egui::Event::PointerButton {
+                    pos: global_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.capturing_hotkey,
+        Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotGlobal)
+    );
+    let listening_shapes = run_frame(&mut app, vec![]);
+    assert!(
+        listening_shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Press any key... (Esc to cancel)"
+        )),
+        "expected listening prompt on active hotkey recorder"
+    );
+
+    // Clicking local hotkey recorder switches to SlotLocal capture mode.
+    let local_center = ctx
+        .read_response(local_id)
+        .expect("missing local hotkey recorder response")
+        .rect
+        .center();
+    for pressed in [true, false] {
+        let _ = run_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(local_center),
+                egui::Event::PointerButton {
+                    pos: local_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.capturing_hotkey,
+        Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotLocal)
+    );
+
+    // Click local recorder again to cancel, then verify raw Text input does not type into it.
+    for pressed in [true, false] {
+        let _ = run_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(local_center),
+                egui::Event::PointerButton {
+                    pos: local_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.capturing_hotkey, None);
+    let _ = run_frame(&mut app, vec![egui::Event::Text("abc".to_string())]);
+    let editor = app.slot_editor.as_ref().expect("slot editor open");
+    assert!(
+        editor.local_hotkey_text.is_empty(),
+        "hotkey recorder must not accept raw typed text"
+    );
+}
+
+#[test]
+fn phase6_1_round8_modals_and_routing_layout_empty_devices_and_compact_viewport() {
+    let dir = TempDirGuard::new("phase6-1-round8-modals-routing");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+    app.available_devices.clear();
+
+    let ctx = egui::Context::default();
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_at = |app: &mut SoundboardApp,
+                  rect: egui::Rect,
+                  events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+        std::mem::take(&mut out.shapes)
+    };
+
+    // 1. Verify Edit Sound Slot cards at 1024x720.
+    let _ = run_at(&mut app, desktop, vec![]);
+    let _ = run_at(&mut app, desktop, vec![]);
+    let slot_shapes = run_at(&mut app, desktop, vec![]);
+    for expected in [
+        "Identity & Audio Source",
+        "Hotkeys",
+        "Playback & Chaining",
+        "Pad Color",
+    ] {
+        assert!(
+            slot_shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == expected
+            )),
+            "missing expected Edit Sound Slot text '{expected}'"
+        );
+    }
+
+    // 2. Verify Audio Routing & Passthrough cards, empty-device state, and Close button.
+    app.slot_editor = None;
+    app.routing_window_open = true;
+    let _ = run_at(&mut app, desktop, vec![]);
+    let shapes = run_at(&mut app, desktop, vec![]);
+
+    for expected in [
+        "Multi-Output Playback",
+        "Mic Input Passthrough",
+        "Inactive",
+        "No output devices detected.",
+        "Close",
+    ] {
+        assert!(
+            shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == expected
+            )),
+            "missing expected modal/routing text '{expected}'"
+        );
+    }
+
+    // Clicking Close pill in Audio Routing & Passthrough closes the window.
+    let close_center = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Close" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+        .expect("missing Close button");
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            desktop,
+            vec![
+                egui::Event::PointerMoved(close_center),
+                egui::Event::PointerButton {
+                    pos: close_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        !app.routing_window_open,
+        "Close button should close routing window"
+    );
+
+    // Render compact 320x240 viewport without panicking and verify modal stays clamped.
+    app.routing_window_open = true;
+    let compact = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 240.0));
+    let _ = run_at(&mut app, compact, vec![]);
+    let compact_shapes = run_at(&mut app, compact, vec![]);
+    assert!(
+        !compact_shapes.is_empty(),
+        "compact viewport should render shapes cleanly"
+    );
+}

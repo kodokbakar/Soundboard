@@ -444,6 +444,83 @@ pub fn m3_capsule_slider(
     response
 }
 
+pub fn hotkey_recorder(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    shortcut_text: &str,
+    listening: bool,
+    width: f32,
+    palette: &M3Palette,
+) -> egui::Response {
+    let desired_size = egui::vec2(width.max(110.0), 28.0);
+    let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
+    let response = ui
+        .interact(rect, id, egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    if ui.is_rect_visible(rect) {
+        let radius = rect.height() * 0.5;
+        let (fill, stroke, fg, label, font) = if listening {
+            (
+                palette.primary_container,
+                egui::Stroke::new(1.5, palette.primary),
+                palette.on_primary_container,
+                "Press any key... (Esc to cancel)",
+                egui::FontId::proportional(TYPE_LABEL_SM),
+            )
+        } else {
+            let fill = if response.hovered() {
+                palette.surface_container_high
+            } else {
+                palette.surface_container_lowest
+            };
+            let stroke = egui::Stroke::new(
+                1.0,
+                if response.hovered() {
+                    palette.primary
+                } else {
+                    palette.outline_variant
+                },
+            );
+            if !shortcut_text.is_empty() {
+                (
+                    fill,
+                    stroke,
+                    palette.on_surface,
+                    shortcut_text,
+                    egui::FontId::monospace(11.5),
+                )
+            } else {
+                (
+                    fill,
+                    stroke,
+                    palette.on_surface_variant,
+                    "Click to record...",
+                    egui::FontId::proportional(TYPE_LABEL_SM),
+                )
+            }
+        };
+
+        ui.painter()
+            .rect(rect, radius, fill, stroke, egui::StrokeKind::Inside);
+
+        let clip = rect
+            .shrink2(egui::vec2(12.0, 2.0))
+            .intersect(ui.clip_rect());
+        let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+        let text_pos = egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y * 0.5);
+        ui.painter()
+            .with_clip_rect(clip)
+            .galley(text_pos, galley, fg);
+    }
+
+    response.on_hover_text(if listening {
+        "Press any key or Esc to cancel"
+    } else {
+        "Click to record hotkey"
+    })
+}
+
 pub fn draw_dashed_rounded_rect(
     painter: &egui::Painter,
     rect: egui::Rect,

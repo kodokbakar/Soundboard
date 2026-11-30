@@ -1,6 +1,6 @@
 # Soundboard (`soundboard-kb`) — Material 3 Expressive Design System
 
-**Status:** Phase 6.1 Implementation Record (`feat/phase6-1-m3e-redesign`, commit `6effe06`)  
+**Status:** Phase 6.1 Implementation Record (`feat/phase6-1-m3e-redesign`, Round 8)  
 **Target:** Desktop Rust Application (`eframe` / `egui` `0.37`) · **Reference Layout:** `Soundboard-App.figcraft` (Variant A)
 
 ---
@@ -128,6 +128,9 @@ Default startup window geometry is **`1024×720`** (minimum **`320×240`**) with
 
 All floating windows (`Edit Sound Slot`, `Page Settings`, `Missing Audio Files`, `Audio Routing & Passthrough`, and Confirmation Dialogs) use `theme::modal_frame(palette)`: `SHAPE_XL` (`28px`) corner radius, `surface_container_high` fill, `1px outline_variant` stroke, `16px` inner margin, `Shadow::NONE`, viewport clamping (`max_w = avail.width() - 24`, `max_h = avail.height() - 56`), and an internal `ScrollArea::vertical()`.
 
+- **`Edit Sound Slot` (`480px` default width):** Organized into 4 `theme::section_card_frame` cards (`Identity & Audio Source`, `Hotkeys`, `Playback & Chaining`, `Pad Color`) with aligned 2-column `egui::Grid` rows (`118px` label column on `>= 320px`, `86px` on compact widths), `error_container` validation banner, and a split footer (`Clear Slot` left, `Save` + `Cancel` right on `>= 280px`).
+- **`Audio Routing & Passthrough` (`460px` default width):** Organized into 2 `theme::section_card_frame` cards (`Multi-Output Playback` and `Mic Input Passthrough` with live `Active`/`Inactive` pill badge, `Target Output Devices` empty-state handling, `warning_container` feedback caution, and bottom summary strip) plus a right-aligned `Close` footer.
+
 ---
 
 ## 3. Color System & Semantic Tokens (`src/ui/theme.rs`)
@@ -252,7 +255,7 @@ M3E defines a 10-step corner scale (`0, 4, 8, 12, 16, 20, 28, 32, 48, Full`). So
 - **`icon_text_pill_button_sized(..., height, ...)`:** Custom-painted full-pill (`height * 0.5`) button with `12px` horizontal padding, `13px` icons, `5px` icon-text gap, and hover brightening (`gamma_multiply(1.08)`).
   - Top App Bar: `height = 34.0px`, `TYPE_LABEL_LG`.
   - Page Tabs / `+ Page` / `Page Settings`: `height = 32.0px`, `TYPE_LABEL_LG`.
-- **`theme::pill_button(...)`:** Standard `egui::Button` with `SHAPE_PILL` corner radius and `TYPE_LABEL_SM` text (`~28px` height via `interact_size.y = 28.0`), used uniformly across `Config` popover (`Record`, `Set`, `Clear`, `[System | Dark | Light]`, `Export JSON...`, `Import JSON...`) and `Edit Sound Slot` modal (`Browse...`, `Clear`, `Record`, `Reset`, `Custom...`, `Save`, `Cancel`).
+- **`theme::pill_button(...)`:** Standard `egui::Button` with `SHAPE_PILL` corner radius and `TYPE_LABEL_SM` text (`~28px` height via `interact_size.y = 28.0`), used uniformly across `Config` popover (`Record`, `Set`, `Clear`, `[System | Dark | Light]`, `Export JSON...`, `Import JSON...`), `Edit Sound Slot` modal (`Browse...`, `Clear`, `Reset`, `Custom...`, `Save`, `Clear Slot`, `Cancel`), and `Audio Routing & Passthrough` (`Close`).
 
 ### 6.2 Master Volume & Modal Capsule Sliders (`m3_capsule_slider`)
 
@@ -292,6 +295,18 @@ M3E defines a 10-step corner scale (`0, 4, 8, 12, 16, 20, 28, 32, 48, Full`). So
 - **Primary Action:** `primary` fill / `on_primary` text (`Save`, `Apply`, `Locate Folder...`, `+ Create Page`).
 - **Secondary / Tonal Action:** `surface_container` or `surface_container_high` + `1px outline_variant` (`Cancel`, `Close`, `Browse...`, `Record`, `Clear`).
 - **Destructive Action:** `error_container` / `on_error_container` + `1px error` stroke (`Delete Page`, `Clear Slot`, `Delete`, `Stop`, `Silence`).
+
+### 6.7 Hotkey Recorder Pill (`theme::hotkey_recorder`)
+
+In `Edit Sound Slot`, `Global Hotkey` and `Local Hotkey` use a non-typable, clickable pill (`min 110 × 28px`, `14px` corner radius) instead of a `TextEdit` + separate `Record` button:
+
+| State | Fill | Border | Text / Typography |
+|---|---|---|---|
+| **Empty Placeholder** | `surface_container_lowest` (`surface_container_high` hover) | `1px outline_variant` (`1px primary` hover) | `"Click to record..."` (`TYPE_LABEL_SM`, `on_surface_variant`) |
+| **Bound Shortcut** | `surface_container_lowest` (`surface_container_high` hover) | `1px outline_variant` (`1px primary` hover) | `<shortcut>` (`11.5pt` monospace, `on_surface`) |
+| **Listening** | `primary_container` | `1.5px primary` | `"Press any key... (Esc to cancel)"` (`TYPE_LABEL_SM`, `on_primary_container`) |
+
+Clicking the pill surrenders any active `TextEdit` focus and toggles `HotkeyCaptureTarget::SlotGlobal` / `SlotLocal`; `Clear` resets the shortcut and cancels capture if active.
 
 ---
 
@@ -348,7 +363,7 @@ M3 Expressive replaces fixed easing curves with spring physics (`stiffness`, `da
 
 ### 8.4 Phase 6.1 Implementation Alignment & Remaining Polish Notes
 
-As of commit `6effe06`, Variant A Top App Bar (`52px` card, `34px` uniform controls including `116×34px` Master Volume capsule), Page Tabs (`32px`), 3-zone Sound Pad Grid, `Config` popover, and `Edit Sound Slot` modal all conform to this specification.
+As of Round 8, Variant A Top App Bar (`52px` card, `34px` uniform controls including `116×34px` Master Volume capsule), Page Tabs (`32px`), 3-zone Sound Pad Grid, `Config` popover, `Edit Sound Slot` modal (4 structured cards + non-typable click-to-record hotkey pills), and `Audio Routing & Passthrough` modal (2 structured cards + live `Active`/`Inactive` badge + `Close` footer) all conform to this specification.
 
 **Known Minor Backlog Items (for future cleanup):**
 1. `render_status_banners` in `src/ui/views/top_bar.rs` still uses `ui.small_button` for `Locate Folder...`, `Manage...`, and `Dismiss`.

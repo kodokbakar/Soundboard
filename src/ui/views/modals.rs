@@ -1,7 +1,7 @@
 use eframe::egui;
 
 use crate::model::{MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
-use crate::ui::theme::{self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_LABEL_SM};
+use crate::ui::theme::{self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_LABEL_SM, TYPE_TITLE_MD};
 use crate::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
 
 impl SoundboardApp {
@@ -20,12 +20,20 @@ impl SoundboardApp {
         let ctx = ui.ctx();
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
-        let max_h = (avail.height() - 56.0).max(120.0);
+        let max_h = (avail.height() - 32.0).max(120.0);
+
+        let default_pos = egui::pos2(
+            (avail.center().x - 240.0).max(avail.left() + 12.0),
+            (avail.center().y - 280.0).max(avail.top() + 8.0),
+        );
 
         egui::Window::new("Edit Sound Slot")
             .collapsible(false)
             .resizable(false)
+            .default_pos(default_pos)
             .frame(theme::modal_frame(palette))
+            .default_width(480.0_f32.min(max_w))
+            .default_height(max_h)
             .max_width(max_w)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -36,321 +44,447 @@ impl SoundboardApp {
                             &format!("MODAL · EDIT SOUND SLOT #{}", editor.cell_index + 1),
                             palette,
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Label:");
-                            ui.text_edit_singleline(&mut editor.label);
-                        });
+                        // Card 1: Identity & Audio Source
+                        theme::section_card_frame(palette).show(ui, |ui| {
+                            let card_w = ui.available_width();
+                            let label_w = if card_w >= 320.0 { 118.0 } else { 86.0 };
+                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Audio File:");
-                            ui.text_edit_singleline(&mut editor.audio_path_text);
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new("Browse...").size(TYPE_LABEL_SM),
-                                palette.surface_container_high,
-                                palette.on_surface,
-                                egui::Stroke::new(1.0, palette.outline_variant),
-                            )
-                            .clicked()
-                                && let Some(path) = Self::pick_audio_file()
-                            {
-                                editor.audio_path_text = path.to_string_lossy().into_owned();
-                            }
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new("Clear").size(TYPE_LABEL_SM),
-                                palette.surface_container_high,
-                                palette.on_surface,
-                                egui::Stroke::new(1.0, palette.outline_variant),
-                            )
-                            .clicked()
-                            {
-                                editor.audio_path_text.clear();
-                            }
-                        });
+                            ui.label(
+                                egui::RichText::new("Identity & Audio Source")
+                                    .size(TYPE_TITLE_MD)
+                                    .strong()
+                                    .color(palette.on_surface),
+                            );
+                            ui.add_space(4.0);
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Global Hotkey:");
-                            ui.text_edit_singleline(&mut editor.hotkey_text);
-                            let listening =
-                                self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotGlobal);
-                            let (rec_label, rec_fill, rec_fg, rec_stroke) = if listening {
-                                (
-                                    "Listening...",
-                                    palette.primary_container,
-                                    palette.on_primary_container,
-                                    egui::Stroke::new(1.0, palette.primary),
-                                )
-                            } else {
-                                (
-                                    "Record",
-                                    palette.surface_container_high,
-                                    palette.on_surface,
-                                    egui::Stroke::new(1.0, palette.outline_variant),
-                                )
-                            };
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new(rec_label).size(TYPE_LABEL_SM),
-                                rec_fill,
-                                rec_fg,
-                                rec_stroke,
-                            )
-                            .clicked()
-                            {
-                                ui.ctx().memory_mut(|m| {
-                                    if let Some(id) = m.focused() {
-                                        m.surrender_focus(id);
-                                    }
+                            egui::Grid::new("slot_editor_identity_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .min_col_width(label_w)
+                                .show(ui, |ui| {
+                                    ui.label("Label");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut editor.label)
+                                            .desired_width(ctrl_w),
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Audio File");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut editor.audio_path_text)
+                                                .desired_width((ctrl_w - 144.0).max(96.0)),
+                                        );
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Browse...").size(TYPE_LABEL_SM),
+                                            palette.surface_container_high,
+                                            palette.on_surface,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                            && let Some(path) = Self::pick_audio_file()
+                                        {
+                                            editor.audio_path_text =
+                                                path.to_string_lossy().into_owned();
+                                        }
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                            palette.surface_container_high,
+                                            palette.on_surface,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                        {
+                                            editor.audio_path_text.clear();
+                                        }
+                                    });
+                                    ui.end_row();
                                 });
-                                self.capturing_hotkey = if listening {
-                                    None
-                                } else {
-                                    Some(HotkeyCaptureTarget::SlotGlobal)
-                                };
-                            }
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new("Clear").size(TYPE_LABEL_SM),
-                                palette.surface_container_high,
-                                palette.on_surface,
-                                egui::Stroke::new(1.0, palette.outline_variant),
-                            )
-                            .clicked()
-                            {
-                                editor.hotkey_text.clear();
-                            }
                         });
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Local Hotkey:");
-                            ui.text_edit_singleline(&mut editor.local_hotkey_text);
-                            let listening =
-                                self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotLocal);
-                            let (rec_label, rec_fill, rec_fg, rec_stroke) = if listening {
-                                (
-                                    "Listening...",
-                                    palette.primary_container,
-                                    palette.on_primary_container,
-                                    egui::Stroke::new(1.0, palette.primary),
-                                )
-                            } else {
-                                (
-                                    "Record",
-                                    palette.surface_container_high,
-                                    palette.on_surface,
-                                    egui::Stroke::new(1.0, palette.outline_variant),
-                                )
-                            };
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new(rec_label).size(TYPE_LABEL_SM),
-                                rec_fill,
-                                rec_fg,
-                                rec_stroke,
-                            )
-                            .clicked()
-                            {
-                                ui.ctx().memory_mut(|m| {
-                                    if let Some(id) = m.focused() {
-                                        m.surrender_focus(id);
-                                    }
+                        ui.add_space(8.0);
+
+                        // Card 2: Hotkeys
+                        theme::section_card_frame(palette).show(ui, |ui| {
+                            let card_w = ui.available_width();
+                            let label_w = if card_w >= 320.0 { 118.0 } else { 86.0 };
+                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+                            let recorder_w = (ctrl_w - 64.0).max(110.0);
+
+                            ui.label(
+                                egui::RichText::new("Hotkeys")
+                                    .size(TYPE_TITLE_MD)
+                                    .strong()
+                                    .color(palette.on_surface),
+                            );
+                            ui.add_space(4.0);
+
+                            egui::Grid::new("slot_editor_hotkeys_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .min_col_width(label_w)
+                                .show(ui, |ui| {
+                                    ui.label("Global Hotkey");
+                                    ui.horizontal_wrapped(|ui| {
+                                        let listening = self.capturing_hotkey
+                                            == Some(HotkeyCaptureTarget::SlotGlobal);
+                                        if theme::hotkey_recorder(
+                                            ui,
+                                            egui::Id::unique("slot_global_hotkey_recorder"),
+                                            &editor.hotkey_text,
+                                            listening,
+                                            recorder_w,
+                                            palette,
+                                        )
+                                        .clicked()
+                                        {
+                                            ui.ctx().memory_mut(|m| {
+                                                if let Some(id) = m.focused() {
+                                                    m.surrender_focus(id);
+                                                }
+                                            });
+                                            self.capturing_hotkey = if listening {
+                                                None
+                                            } else {
+                                                Some(HotkeyCaptureTarget::SlotGlobal)
+                                            };
+                                        }
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                            palette.surface_container_high,
+                                            palette.on_surface,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                        {
+                                            editor.hotkey_text.clear();
+                                            if self.capturing_hotkey
+                                                == Some(HotkeyCaptureTarget::SlotGlobal)
+                                            {
+                                                self.capturing_hotkey = None;
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("Local Hotkey");
+                                    ui.horizontal_wrapped(|ui| {
+                                        let listening = self.capturing_hotkey
+                                            == Some(HotkeyCaptureTarget::SlotLocal);
+                                        if theme::hotkey_recorder(
+                                            ui,
+                                            egui::Id::unique("slot_local_hotkey_recorder"),
+                                            &editor.local_hotkey_text,
+                                            listening,
+                                            recorder_w,
+                                            palette,
+                                        )
+                                        .clicked()
+                                        {
+                                            ui.ctx().memory_mut(|m| {
+                                                if let Some(id) = m.focused() {
+                                                    m.surrender_focus(id);
+                                                }
+                                            });
+                                            self.capturing_hotkey = if listening {
+                                                None
+                                            } else {
+                                                Some(HotkeyCaptureTarget::SlotLocal)
+                                            };
+                                        }
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                            palette.surface_container_high,
+                                            palette.on_surface,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                        {
+                                            editor.local_hotkey_text.clear();
+                                            if self.capturing_hotkey
+                                                == Some(HotkeyCaptureTarget::SlotLocal)
+                                            {
+                                                self.capturing_hotkey = None;
+                                            }
+                                        }
+                                    });
+                                    ui.end_row();
                                 });
-                                self.capturing_hotkey = if listening {
-                                    None
-                                } else {
-                                    Some(HotkeyCaptureTarget::SlotLocal)
-                                };
-                            }
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new("Clear").size(TYPE_LABEL_SM),
-                                palette.surface_container_high,
-                                palette.on_surface,
-                                egui::Stroke::new(1.0, palette.outline_variant),
-                            )
-                            .clicked()
-                            {
-                                editor.local_hotkey_text.clear();
-                            }
-                        });
 
-                        ui.label(
-                            egui::RichText::new(
-                                "Supports Backspace, Insert, Delete, Numpad0..9 (distinct from 0..9), etc.",
-                            )
-                            .size(TYPE_LABEL_SM)
-                            .color(palette.on_surface_variant),
-                        );
-
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Volume:");
-                            theme::m3_capsule_slider(
-                                ui,
-                                &mut editor.volume,
-                                0.0..=1.0,
-                                150.0,
-                                22.0,
-                                palette,
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Click a hotkey field to record. Supports Backspace, Insert, Delete, Numpad0..9 (distinct from 0..9), etc.",
+                                )
+                                .size(TYPE_LABEL_SM)
+                                .color(palette.on_surface_variant),
                             );
                         });
 
-                        ui.horizontal(|ui| {
-                            theme::m3_switch(ui, &mut editor.looped, palette);
-                            ui.label("Loop playback");
-                        });
-                        ui.horizontal(|ui| {
-                            theme::m3_switch(ui, &mut editor.stop_others_on_play, palette);
-                            ui.label("Stop other sounds on play");
-                        });
+                        ui.add_space(8.0);
 
-                        let mut trigger_candidates: Vec<(String, String)> = Vec::new();
-                        for p in &self.config.pages {
-                            for s in &p.slots {
-                                if editor.slot_id.as_deref() != Some(s.id.as_str()) {
-                                    trigger_candidates
-                                        .push((s.id.clone(), format!("{} / {}", p.name, s.label)));
+                        // Card 3: Playback & Chaining
+                        theme::section_card_frame(palette).show(ui, |ui| {
+                            let card_w = ui.available_width();
+                            let label_w = if card_w >= 320.0 { 118.0 } else { 86.0 };
+                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+
+                            ui.label(
+                                egui::RichText::new("Playback & Chaining")
+                                    .size(TYPE_TITLE_MD)
+                                    .strong()
+                                    .color(palette.on_surface),
+                            );
+                            ui.add_space(4.0);
+
+                            let mut trigger_candidates: Vec<(String, String)> = Vec::new();
+                            for p in &self.config.pages {
+                                for s in &p.slots {
+                                    if editor.slot_id.as_deref() != Some(s.id.as_str()) {
+                                        trigger_candidates
+                                            .push((s.id.clone(), format!("{} / {}", p.name, s.label)));
+                                    }
                                 }
                             }
-                        }
-                        let selected_trigger_text = editor
-                            .trigger_slot_id
-                            .as_deref()
-                            .and_then(|id| {
-                                trigger_candidates
-                                    .iter()
-                                    .find(|(cid, _)| cid == id)
-                                    .map(|(_, label)| label.clone())
-                                    .or_else(|| Some(id.to_string()))
-                            })
-                            .unwrap_or_else(|| "None".to_string());
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Trigger another sound:");
-                            egui::ComboBox::from_id_salt("trigger_slot_combo")
-                                .selected_text(selected_trigger_text)
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut editor.trigger_slot_id, None, "None");
-                                    for (id, label) in &trigger_candidates {
-                                        ui.selectable_value(
-                                            &mut editor.trigger_slot_id,
-                                            Some(id.clone()),
-                                            label,
-                                        );
-                                    }
+                            let selected_trigger_text = editor
+                                .trigger_slot_id
+                                .as_deref()
+                                .and_then(|id| {
+                                    trigger_candidates
+                                        .iter()
+                                        .find(|(cid, _)| cid == id)
+                                        .map(|(_, label)| label.clone())
+                                        .or_else(|| Some(id.to_string()))
+                                })
+                                .unwrap_or_else(|| "None".to_string());
+
+                            egui::Grid::new("slot_editor_playback_grid")
+                                .num_columns(2)
+                                .spacing([10.0, 6.0])
+                                .min_col_width(label_w)
+                                .show(ui, |ui| {
+                                    ui.label("Volume");
+                                    theme::m3_capsule_slider(
+                                        ui,
+                                        &mut editor.volume,
+                                        0.0..=1.0,
+                                        150.0_f32.min(ctrl_w),
+                                        22.0,
+                                        palette,
+                                    );
+                                    ui.end_row();
+
+                                    ui.label("Loop playback");
+                                    theme::m3_switch(ui, &mut editor.looped, palette);
+                                    ui.end_row();
+
+                                    ui.label("Stop others on play");
+                                    theme::m3_switch(ui, &mut editor.stop_others_on_play, palette);
+                                    ui.end_row();
+
+                                    ui.label("Trigger another sound");
+                                    egui::ComboBox::from_id_salt("trigger_slot_combo")
+                                        .width(ctrl_w.min(240.0))
+                                        .selected_text(selected_trigger_text)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut editor.trigger_slot_id,
+                                                None,
+                                                "None",
+                                            );
+                                            for (id, label) in &trigger_candidates {
+                                                ui.selectable_value(
+                                                    &mut editor.trigger_slot_id,
+                                                    Some(id.clone()),
+                                                    label,
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
                                 });
                         });
 
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Pad Color:");
-                            let presets: [[u8; 4]; 6] = [
-                                [0x00, 0x6A, 0x62, 0xFF],
-                                [0x2E, 0x5B, 0x88, 0xFF],
-                                [0x6B, 0x4C, 0x9A, 0xFF],
-                                [0x9A, 0x4C, 0x2E, 0xFF],
-                                [0x8E, 0x6D, 0x10, 0xFF],
-                                [0x2B, 0x6E, 0x4A, 0xFF],
-                            ];
-                            for rgba in presets {
-                                let col = egui::Color32::from_rgba_unmultiplied(
-                                    rgba[0], rgba[1], rgba[2], rgba[3],
-                                );
-                                let selected = editor.color == Some(rgba);
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(26.0, 26.0),
-                                    egui::Sense::click(),
-                                );
-                                if ui.is_rect_visible(rect) {
-                                    ui.painter().circle_filled(rect.center(), 11.0, col);
-                                    if selected {
-                                        ui.painter().circle_stroke(
-                                            rect.center(),
-                                            12.5,
-                                            egui::Stroke::new(2.0, palette.primary),
-                                        );
+                        ui.add_space(8.0);
+
+                        // Card 4: Pad Color
+                        theme::section_card_frame(palette).show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("Pad Color")
+                                    .size(TYPE_TITLE_MD)
+                                    .strong()
+                                    .color(palette.on_surface),
+                            );
+                            ui.add_space(4.0);
+
+                            ui.horizontal_wrapped(|ui| {
+                                let presets: [[u8; 4]; 6] = [
+                                    [0x00, 0x6A, 0x62, 0xFF],
+                                    [0x2E, 0x5B, 0x88, 0xFF],
+                                    [0x6B, 0x4C, 0x9A, 0xFF],
+                                    [0x9A, 0x4C, 0x2E, 0xFF],
+                                    [0x8E, 0x6D, 0x10, 0xFF],
+                                    [0x2B, 0x6E, 0x4A, 0xFF],
+                                ];
+                                for rgba in presets {
+                                    let col = egui::Color32::from_rgba_unmultiplied(
+                                        rgba[0], rgba[1], rgba[2], rgba[3],
+                                    );
+                                    let selected = editor.color == Some(rgba);
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(26.0, 26.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if ui.is_rect_visible(rect) {
+                                        ui.painter().circle_filled(rect.center(), 11.0, col);
+                                        if selected {
+                                            ui.painter().circle_stroke(
+                                                rect.center(),
+                                                12.5,
+                                                egui::Stroke::new(2.0, palette.primary),
+                                            );
+                                        }
+                                    }
+                                    if resp.clicked() {
+                                        editor.color = Some(rgba);
                                     }
                                 }
-                                if resp.clicked() {
-                                    editor.color = Some(rgba);
-                                }
-                            }
-                            match &mut editor.color {
-                                Some(rgba) => {
-                                    ui.color_edit_button_srgba_unmultiplied(rgba);
-                                    if theme::pill_button(
-                                        ui,
-                                        egui::RichText::new("Reset").size(TYPE_LABEL_SM),
-                                        palette.surface_container_high,
-                                        palette.on_surface,
-                                        egui::Stroke::new(1.0, palette.outline_variant),
-                                    )
-                                    .clicked()
-                                    {
-                                        editor.color = None;
+                                match &mut editor.color {
+                                    Some(rgba) => {
+                                        ui.color_edit_button_srgba_unmultiplied(rgba);
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Reset").size(TYPE_LABEL_SM),
+                                            palette.surface_container_high,
+                                            palette.on_surface,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                        {
+                                            editor.color = None;
+                                        }
+                                    }
+                                    None => {
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Custom...").size(TYPE_LABEL_SM),
+                                            palette.surface_container_high,
+                                            palette.on_surface,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                        {
+                                            editor.color = Some([0x00, 0x6A, 0x62, 0xFF]);
+                                        }
                                     }
                                 }
-                                None => {
-                                    if theme::pill_button(
-                                        ui,
-                                        egui::RichText::new("Custom...").size(TYPE_LABEL_SM),
-                                        palette.surface_container_high,
-                                        palette.on_surface,
-                                        egui::Stroke::new(1.0, palette.outline_variant),
-                                    )
-                                    .clicked()
-                                    {
-                                        editor.color = Some([0x00, 0x6A, 0x62, 0xFF]);
-                                    }
-                                }
-                            }
+                            });
                         });
 
                         if let Some(err) = &editor.error {
-                            ui.label(
-                                egui::RichText::new(err)
-                                    .size(TYPE_BODY_SM)
-                                    .color(palette.error),
-                            );
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(palette.error_container)
+                                .stroke(egui::Stroke::new(1.0, palette.error))
+                                .corner_radius(egui::CornerRadius::same(SHAPE_MD))
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(err)
+                                            .size(TYPE_BODY_SM)
+                                            .color(palette.on_error_container),
+                                    );
+                                });
                         }
 
+                        ui.add_space(6.0);
                         ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            if theme::pill_button(
-                                ui,
-                                egui::RichText::new("Save").strong(),
-                                palette.primary,
-                                palette.on_primary,
-                                egui::Stroke::NONE,
-                            )
-                            .clicked()
-                            {
-                                save_requested = true;
-                            }
-                            if editor.slot_id.is_some()
-                                && theme::pill_button(
+                        if ui.available_width() >= 280.0 {
+                            ui.horizontal(|ui| {
+                                if editor.slot_id.is_some()
+                                    && theme::pill_button(
+                                        ui,
+                                        "Clear Slot",
+                                        palette.error_container,
+                                        palette.on_error_container,
+                                        egui::Stroke::new(1.0, palette.error),
+                                    )
+                                    .clicked()
+                                {
+                                    clear_requested = true;
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if theme::pill_button(
+                                            ui,
+                                            "Cancel",
+                                            palette.surface_container,
+                                            palette.on_surface_variant,
+                                            egui::Stroke::new(1.0, palette.outline_variant),
+                                        )
+                                        .clicked()
+                                        {
+                                            keep_open = false;
+                                        }
+                                        if theme::pill_button(
+                                            ui,
+                                            egui::RichText::new("Save").strong(),
+                                            palette.primary,
+                                            palette.on_primary,
+                                            egui::Stroke::NONE,
+                                        )
+                                        .clicked()
+                                        {
+                                            save_requested = true;
+                                        }
+                                    },
+                                );
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                if theme::pill_button(
                                     ui,
-                                    "Clear Slot",
-                                    palette.error_container,
-                                    palette.on_error_container,
-                                    egui::Stroke::new(1.0, palette.error),
+                                    egui::RichText::new("Save").strong(),
+                                    palette.primary,
+                                    palette.on_primary,
+                                    egui::Stroke::NONE,
                                 )
                                 .clicked()
-                            {
-                                clear_requested = true;
-                            }
-                            if theme::pill_button(
-                                ui,
-                                "Cancel",
-                                palette.surface_container,
-                                palette.on_surface_variant,
-                                egui::Stroke::new(1.0, palette.outline_variant),
-                            )
-                            .clicked()
-                            {
-                                keep_open = false;
-                            }
-                        });
+                                {
+                                    save_requested = true;
+                                }
+                                if editor.slot_id.is_some()
+                                    && theme::pill_button(
+                                        ui,
+                                        "Clear Slot",
+                                        palette.error_container,
+                                        palette.on_error_container,
+                                        egui::Stroke::new(1.0, palette.error),
+                                    )
+                                    .clicked()
+                                {
+                                    clear_requested = true;
+                                }
+                                if theme::pill_button(
+                                    ui,
+                                    "Cancel",
+                                    palette.surface_container,
+                                    palette.on_surface_variant,
+                                    egui::Stroke::new(1.0, palette.outline_variant),
+                                )
+                                .clicked()
+                                {
+                                    keep_open = false;
+                                }
+                            });
+                        }
                     });
             });
 
