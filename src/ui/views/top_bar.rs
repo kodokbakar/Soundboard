@@ -2,9 +2,7 @@ use eframe::egui;
 
 use crate::model::ThemeMode;
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme::{
-    self, M3Palette, SHAPE_MD, SHAPE_SM, TYPE_BODY_SM, TYPE_LABEL_LG, TYPE_LABEL_SM,
-};
+use crate::ui::theme::{self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_LABEL_LG, TYPE_LABEL_SM};
 use crate::ui::{HotkeyCaptureTarget, SoundboardApp};
 
 impl SoundboardApp {
@@ -228,12 +226,8 @@ impl SoundboardApp {
 
     fn render_volume_capsule(&mut self, ui: &mut egui::Ui, palette: &M3Palette) {
         let mut vol = self.config.audio.master_volume;
-        let (slot_rect, _) = ui.allocate_exact_size(egui::vec2(108.0, 34.0), egui::Sense::hover());
-        let slider_rect = egui::Rect::from_center_size(slot_rect.center(), egui::vec2(108.0, 22.0));
-        let mut slider_ui = ui.new_child(egui::UiBuilder::new().max_rect(slider_rect));
-        let resp =
-            theme::m3_capsule_slider(&mut slider_ui, &mut vol, 0.0..=1.0, 108.0, 22.0, palette)
-                .on_hover_text("Master Volume");
+        let resp = theme::m3_capsule_slider(ui, &mut vol, 0.0..=1.0, 116.0, 34.0, palette)
+            .on_hover_text("Master Volume");
         if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
             self.set_master_volume(vol, true);
         } else if resp.changed() {
@@ -351,7 +345,7 @@ impl SoundboardApp {
             .id(popup_id)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.set_min_width(296.0);
+                ui.set_min_width(336.0);
                 self.render_config_popover(ui, palette);
             });
     }
@@ -407,18 +401,34 @@ impl SoundboardApp {
             let global_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.silence_hotkey_text)
                     .id(egui::Id::unique("global_silence_hotkey_input"))
-                    .desired_width(110.0)
+                    .desired_width(116.0)
                     .hint_text("e.g. Ctrl+F12"),
             );
             let global_listening =
                 self.capturing_hotkey == Some(HotkeyCaptureTarget::GlobalSilence);
-            if ui
-                .small_button(if global_listening {
-                    "Listening..."
-                } else {
-                    "Record"
-                })
-                .clicked()
+            let (rec_label, rec_fill, rec_fg, rec_stroke) = if global_listening {
+                (
+                    "Listening...",
+                    palette.primary_container,
+                    palette.on_primary_container,
+                    egui::Stroke::new(1.0, palette.primary),
+                )
+            } else {
+                (
+                    "Record",
+                    palette.surface_container_high,
+                    palette.on_surface,
+                    egui::Stroke::new(1.0, palette.outline_variant),
+                )
+            };
+            if theme::pill_button(
+                ui,
+                egui::RichText::new(rec_label).size(TYPE_LABEL_SM),
+                rec_fill,
+                rec_fg,
+                rec_stroke,
+            )
+            .clicked()
             {
                 ui.ctx().memory_mut(|m| {
                     if let Some(id) = m.focused() {
@@ -433,14 +443,32 @@ impl SoundboardApp {
             }
             let global_enter =
                 global_resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.small_button("Set").clicked() || global_enter {
+            if theme::pill_button(
+                ui,
+                egui::RichText::new("Set").size(TYPE_LABEL_SM),
+                palette.secondary_container,
+                palette.on_secondary_container,
+                egui::Stroke::new(1.0, palette.outline_variant),
+            )
+            .clicked()
+                || global_enter
+            {
                 let text = self.silence_hotkey_text.clone();
                 if let Err(err) = self.set_silence_hotkey(Some(&text)) {
                     self.hotkey_warnings.push(err);
                 }
                 ui.ctx().memory_mut(|m| m.surrender_focus(global_resp.id));
             }
-            if self.config.silence_hotkey.is_some() && ui.small_button("Clear").clicked() {
+            if self.config.silence_hotkey.is_some()
+                && theme::pill_button(
+                    ui,
+                    egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                    palette.surface_container_high,
+                    palette.on_surface,
+                    egui::Stroke::new(1.0, palette.outline_variant),
+                )
+                .clicked()
+            {
                 let _ = self.set_silence_hotkey(None);
             }
         });
@@ -455,17 +483,33 @@ impl SoundboardApp {
             let local_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.silence_local_hotkey_text)
                     .id(egui::Id::unique("local_silence_hotkey_input"))
-                    .desired_width(110.0)
+                    .desired_width(116.0)
                     .hint_text("e.g. Escape"),
             );
             let local_listening = self.capturing_hotkey == Some(HotkeyCaptureTarget::LocalSilence);
-            if ui
-                .small_button(if local_listening {
-                    "Listening..."
-                } else {
-                    "Record"
-                })
-                .clicked()
+            let (rec_label, rec_fill, rec_fg, rec_stroke) = if local_listening {
+                (
+                    "Listening...",
+                    palette.primary_container,
+                    palette.on_primary_container,
+                    egui::Stroke::new(1.0, palette.primary),
+                )
+            } else {
+                (
+                    "Record",
+                    palette.surface_container_high,
+                    palette.on_surface,
+                    egui::Stroke::new(1.0, palette.outline_variant),
+                )
+            };
+            if theme::pill_button(
+                ui,
+                egui::RichText::new(rec_label).size(TYPE_LABEL_SM),
+                rec_fill,
+                rec_fg,
+                rec_stroke,
+            )
+            .clicked()
             {
                 ui.ctx().memory_mut(|m| {
                     if let Some(id) = m.focused() {
@@ -480,14 +524,32 @@ impl SoundboardApp {
             }
             let local_enter =
                 local_resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.small_button("Set").clicked() || local_enter {
+            if theme::pill_button(
+                ui,
+                egui::RichText::new("Set").size(TYPE_LABEL_SM),
+                palette.secondary_container,
+                palette.on_secondary_container,
+                egui::Stroke::new(1.0, palette.outline_variant),
+            )
+            .clicked()
+                || local_enter
+            {
                 let text = self.silence_local_hotkey_text.clone();
                 if let Err(err) = self.set_silence_local_hotkey(Some(&text)) {
                     self.hotkey_warnings.push(err);
                 }
                 ui.ctx().memory_mut(|m| m.surrender_focus(local_resp.id));
             }
-            if self.config.silence_local_hotkey.is_some() && ui.small_button("Clear").clicked() {
+            if self.config.silence_local_hotkey.is_some()
+                && theme::pill_button(
+                    ui,
+                    egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                    palette.surface_container_high,
+                    palette.on_surface,
+                    egui::Stroke::new(1.0, palette.outline_variant),
+                )
+                .clicked()
+            {
                 let _ = self.set_silence_local_hotkey(None);
             }
         });
@@ -518,14 +580,14 @@ impl SoundboardApp {
                         egui::Stroke::new(1.0, palette.outline_variant),
                     )
                 };
-                if ui
-                    .add(
-                        egui::Button::new(egui::RichText::new(label).size(TYPE_LABEL_SM).color(fg))
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(egui::CornerRadius::same(SHAPE_SM)),
-                    )
-                    .clicked()
+                if theme::pill_button(
+                    ui,
+                    egui::RichText::new(label).size(TYPE_LABEL_SM),
+                    fill,
+                    fg,
+                    stroke,
+                )
+                .clicked()
                 {
                     self.set_theme_mode(mode);
                 }

@@ -2312,6 +2312,7 @@ fn phase6_1_round5_uniform_top_bar_heights_and_stable_unclipped_pad_chips() {
         "Silence",
         "Out: ",
         "Routing",
+        "100%",
         "Search (Ctrl+F)",
         "Config",
         "System",
@@ -2386,4 +2387,102 @@ fn phase6_1_round5_uniform_top_bar_heights_and_stable_unclipped_pad_chips() {
         idle_hotkey,
         play_hotkey
     );
+}
+
+#[test]
+fn phase6_1_round6_modal_and_config_popover_pill_button_heights_match() {
+    let dir = TempDirGuard::new("phase6-1-round6-pill-heights");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    // Warm up two frames so Panel::top and windows settle, then click Config pill to open config_popover.
+    let mut config_center = egui::Pos2::ZERO;
+    for _ in 0..2 {
+        let mut warm_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        config_center = warm_out
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Config" => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or(config_center);
+        warm_out.textures_delta.clear();
+    }
+    assert_ne!(config_center, egui::Pos2::ZERO, "missing Config pill");
+
+    for pressed in [true, false] {
+        let mut click_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(config_center),
+                    egui::Event::PointerButton {
+                        pos: config_center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        click_out.textures_delta.clear();
+    }
+
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let shapes = std::mem::take(&mut out.shapes);
+    out.textures_delta.clear();
+
+    let button_height_for = |label: &str| -> f32 {
+        let text_pos = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing button label '{label}'"));
+
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(text_pos) && r.rect.height() < 40.0 =>
+                {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("missing pill rect containing '{label}'"))
+    };
+
+    let export_h = button_height_for("Export JSON...");
+    for label in ["Record", "Set", "Browse...", "Clear"] {
+        let h = button_height_for(label);
+        assert!(
+            (h - export_h).abs() <= 1.0,
+            "button '{label}' height {h} differs from Export JSON... height {export_h}"
+        );
+    }
 }

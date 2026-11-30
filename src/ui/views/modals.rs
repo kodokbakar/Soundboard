@@ -46,12 +46,27 @@ impl SoundboardApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Audio File:");
                             ui.text_edit_singleline(&mut editor.audio_path_text);
-                            if ui.button("Browse...").clicked()
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new("Browse...").size(TYPE_LABEL_SM),
+                                palette.surface_container_high,
+                                palette.on_surface,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
                                 && let Some(path) = Self::pick_audio_file()
                             {
                                 editor.audio_path_text = path.to_string_lossy().into_owned();
                             }
-                            if ui.button("Clear").clicked() {
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                palette.surface_container_high,
+                                palette.on_surface,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
                                 editor.audio_path_text.clear();
                             }
                         });
@@ -61,9 +76,29 @@ impl SoundboardApp {
                             ui.text_edit_singleline(&mut editor.hotkey_text);
                             let listening =
                                 self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotGlobal);
-                            if ui
-                                .button(if listening { "Listening..." } else { "Record" })
-                                .clicked()
+                            let (rec_label, rec_fill, rec_fg, rec_stroke) = if listening {
+                                (
+                                    "Listening...",
+                                    palette.primary_container,
+                                    palette.on_primary_container,
+                                    egui::Stroke::new(1.0, palette.primary),
+                                )
+                            } else {
+                                (
+                                    "Record",
+                                    palette.surface_container_high,
+                                    palette.on_surface,
+                                    egui::Stroke::new(1.0, palette.outline_variant),
+                                )
+                            };
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new(rec_label).size(TYPE_LABEL_SM),
+                                rec_fill,
+                                rec_fg,
+                                rec_stroke,
+                            )
+                            .clicked()
                             {
                                 ui.ctx().memory_mut(|m| {
                                     if let Some(id) = m.focused() {
@@ -76,7 +111,15 @@ impl SoundboardApp {
                                     Some(HotkeyCaptureTarget::SlotGlobal)
                                 };
                             }
-                            if ui.button("Clear").clicked() {
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                palette.surface_container_high,
+                                palette.on_surface,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
                                 editor.hotkey_text.clear();
                             }
                         });
@@ -86,9 +129,29 @@ impl SoundboardApp {
                             ui.text_edit_singleline(&mut editor.local_hotkey_text);
                             let listening =
                                 self.capturing_hotkey == Some(HotkeyCaptureTarget::SlotLocal);
-                            if ui
-                                .button(if listening { "Listening..." } else { "Record" })
-                                .clicked()
+                            let (rec_label, rec_fill, rec_fg, rec_stroke) = if listening {
+                                (
+                                    "Listening...",
+                                    palette.primary_container,
+                                    palette.on_primary_container,
+                                    egui::Stroke::new(1.0, palette.primary),
+                                )
+                            } else {
+                                (
+                                    "Record",
+                                    palette.surface_container_high,
+                                    palette.on_surface,
+                                    egui::Stroke::new(1.0, palette.outline_variant),
+                                )
+                            };
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new(rec_label).size(TYPE_LABEL_SM),
+                                rec_fill,
+                                rec_fg,
+                                rec_stroke,
+                            )
+                            .clicked()
                             {
                                 ui.ctx().memory_mut(|m| {
                                     if let Some(id) = m.focused() {
@@ -101,7 +164,15 @@ impl SoundboardApp {
                                     Some(HotkeyCaptureTarget::SlotLocal)
                                 };
                             }
-                            if ui.button("Clear").clicked() {
+                            if theme::pill_button(
+                                ui,
+                                egui::RichText::new("Clear").size(TYPE_LABEL_SM),
+                                palette.surface_container_high,
+                                palette.on_surface,
+                                egui::Stroke::new(1.0, palette.outline_variant),
+                            )
+                            .clicked()
+                            {
                                 editor.local_hotkey_text.clear();
                             }
                         });
@@ -207,12 +278,28 @@ impl SoundboardApp {
                             match &mut editor.color {
                                 Some(rgba) => {
                                     ui.color_edit_button_srgba_unmultiplied(rgba);
-                                    if ui.button("Reset").clicked() {
+                                    if theme::pill_button(
+                                        ui,
+                                        egui::RichText::new("Reset").size(TYPE_LABEL_SM),
+                                        palette.surface_container_high,
+                                        palette.on_surface,
+                                        egui::Stroke::new(1.0, palette.outline_variant),
+                                    )
+                                    .clicked()
+                                    {
                                         editor.color = None;
                                     }
                                 }
                                 None => {
-                                    if ui.button("Custom...").clicked() {
+                                    if theme::pill_button(
+                                        ui,
+                                        egui::RichText::new("Custom...").size(TYPE_LABEL_SM),
+                                        palette.surface_container_high,
+                                        palette.on_surface,
+                                        egui::Stroke::new(1.0, palette.outline_variant),
+                                    )
+                                    .clicked()
+                                    {
                                         editor.color = Some([0x00, 0x6A, 0x62, 0xFF]);
                                     }
                                 }

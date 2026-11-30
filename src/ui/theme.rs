@@ -2,7 +2,6 @@ use eframe::egui;
 
 use crate::model::ThemeMode;
 
-pub const SHAPE_SM: u8 = 8;
 pub const SHAPE_MD: u8 = 12;
 pub const SHAPE_LG: u8 = 16;
 pub const SHAPE_PAD_IDLE: u8 = 20;
@@ -386,15 +385,24 @@ pub fn m3_capsule_slider(
     if ui.is_rect_visible(rect) {
         let t = ((*value - min) / span).clamp(0.0, 1.0);
         let outer_radius = rect.height() * 0.5;
+        let outer_stroke = if response.hovered() || response.dragged() {
+            egui::Stroke::new(1.5, palette.primary)
+        } else {
+            egui::Stroke::new(1.0, palette.outline_variant)
+        };
         ui.painter().rect(
             rect,
             outer_radius,
             palette.surface_container_highest,
-            egui::Stroke::new(1.0, palette.outline_variant),
+            outer_stroke,
             egui::StrokeKind::Inside,
         );
 
-        let inset = ((rect.height() - 16.0).max(4.0)) * 0.5;
+        let inset = if rect.height() >= 30.0 {
+            4.0
+        } else {
+            ((rect.height() - 16.0).max(4.0)) * 0.5
+        };
         let inner_max_rect = rect.shrink(inset);
         let inner_w = (inner_max_rect.width() * t).max(if t > 0.0 {
             inner_max_rect.height()
@@ -412,21 +420,23 @@ pub fn m3_capsule_slider(
 
         let pct = ((*value / max.max(f32::EPSILON)) * 100.0).round() as u32;
         let text = format!("{pct}%");
-        let text_color = if inner_w >= 34.0 {
+        let inside = inner_w >= 40.0;
+        let text_color = if inside {
             palette.on_primary
         } else {
             palette.on_surface
         };
-        let text_pos = if inner_w >= 34.0 {
-            egui::pos2(inner_max_rect.left() + inner_w - 6.0, rect.center().y)
+        let text_pos = if inside {
+            egui::pos2(inner_max_rect.left() + inner_w - 8.0, rect.center().y)
         } else {
-            egui::pos2(rect.right() - 8.0, rect.center().y)
+            egui::pos2(rect.right() - 10.0, rect.center().y)
         };
+        let font_size = if rect.height() >= 30.0 { 11.5 } else { 10.5 };
         ui.painter().text(
             text_pos,
             egui::Align2::RIGHT_CENTER,
             text,
-            egui::FontId::monospace(10.5),
+            egui::FontId::monospace(font_size),
             text_color,
         );
     }
