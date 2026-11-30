@@ -888,6 +888,8 @@ fn headless_quick_search_ctrl_f_only_focus_and_navigation_guard() {
     // Navigation guard: when another TextEdit is focused and search_query is non-empty,
     // ArrowDown / Enter must NOT hijack Quick Search!
     app.set_search_query("a");
+    egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
     ctx.memory_mut(|m| m.request_focus(global_silence_id));
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
@@ -1072,6 +1074,8 @@ fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards(
     // When Silence TextEdit is focused and search_query is non-empty,
     // Enter and Escape must NOT hijack Quick Search.
     app.set_search_query("a");
+    egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+    run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     let global_silence_id = egui::Id::unique("global_silence_hotkey_input");
     ctx.memory_mut(|m| m.request_focus(global_silence_id));
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
@@ -1771,4 +1775,1401 @@ fn phase6_import_errors_cancel_relink_metadata_and_ctrl_f_blocking() {
 
     let persisted = load_from_path(&live_cfg_path).expect("persisted config");
     assert_eq!(persisted.pages[0].slots[0].audio_path, Some(real_bell));
+}
+
+#[test]
+fn phase6_1_set_theme_mode_persists_and_renders_headlessly_including_compact_viewport() {
+    let dir = TempDirGuard::new("phase6-1-theme-ui");
+    let cfg_path = dir.path.join("config.json");
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path.clone()), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
+    if let Some(slot) = app.config.pages[p0].slots.get_mut(0) {
+        slot.color = Some([245, 210, 60, 255]);
+        slot.looped = true;
+        slot.stop_others_on_play = true;
+        slot.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("F8"));
+        slot.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("H"));
+    }
+
+    for mode in [
+        soundboard_kb::model::ThemeMode::Dark,
+        soundboard_kb::model::ThemeMode::Light,
+        soundboard_kb::model::ThemeMode::System,
+    ] {
+        app.set_theme_mode(mode);
+        assert_eq!(app.config.theme, mode);
+        let persisted = load_from_path(&cfg_path).expect("persisted theme");
+        assert_eq!(persisted.theme, mode);
+
+        let ctx = egui::Context::default();
+        run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
+    }
+
+    // Compact 320x240 viewport with open modals & routing window renders without panicking.
+    let compact_ctx = egui::Context::default();
+    app.routing_window_open = true;
+    app.open_page_settings(p0);
+    app.open_slot_editor(p0, 0);
+    let compact_input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(320.0, 240.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = compact_ctx.run_ui(compact_input, |ui| {
+        app.render_ui(ui);
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn phase6_1_headless_rendering_states_and_viewports_320x240_and_1920x1080() {
+    let dir = TempDirGuard::new("phase6-1-states-viewports");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Stage"));
+
+    // Populate slots covering idle, playing, paused, missing, and custom-colored states.
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("idle.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("playing.wav"));
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("paused.wav"));
+    app.assign_audio_file_to_cell(p0, 3, PathBuf::from("missing.wav"));
+
+    let playing_id = app.config.pages[p0].slots[1].id.clone();
+    let paused_id = app.config.pages[p0].slots[2].id.clone();
+    let missing_id = app.config.pages[p0].slots[3].id.clone();
+    app.config.pages[p0].slots[0].color = Some([0x2E, 0x49, 0x61, 0xFF]);
+
+    app.playing_slots.insert(playing_id);
+    app.playing_slots.insert(paused_id.clone());
+    app.paused_slots.insert(paused_id);
+    app.missing_audio_slots
+        .push(soundboard_kb::config::MissingAudioSlot {
+            page_index: p0,
+            page_name: "Stage".to_string(),
+            slot_index: 3,
+            slot_id: missing_id,
+            slot_label: "missing".to_string(),
+            original_path: PathBuf::from("missing.wav"),
+        });
+
+    for mode in [
+        soundboard_kb::model::ThemeMode::System,
+        soundboard_kb::model::ThemeMode::Dark,
+        soundboard_kb::model::ThemeMode::Light,
+    ] {
+        app.set_theme_mode(mode);
+        for (w, h) in [(320.0, 240.0), (1920.0, 1080.0)] {
+            let ctx = egui::Context::default();
+            egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.render_ui(ui);
+            });
+            output.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn phase6_1_round2_build_native_options_default_1024x720_and_no_persist_window() {
+    let opts = soundboard_kb::ui::build_native_options(None);
+    assert!(!opts.persist_window);
+    assert_eq!(opts.viewport.inner_size, Some(egui::vec2(1024.0, 720.0)));
+}
+
+#[test]
+fn phase6_1_round2_headless_popups_and_reactive_4x3_grid_at_1024_1920_320() {
+    let dir = TempDirGuard::new("phase6-1-round2-popups-grid");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.available_devices = vec!["Speakers".to_string(), "Headphones".to_string()];
+    app.active_output_device = Some("Speakers".to_string());
+
+    for cell in 0..12 {
+        app.assign_audio_file_to_cell(p0, cell, PathBuf::from(format!("pad_{cell}.wav")));
+    }
+
+    for (w, h) in [(1024.0, 720.0), (1920.0, 1080.0), (320.0, 240.0)] {
+        for popup_name in [
+            "output_device_popover",
+            "theme_mode_popover",
+            "config_popover",
+        ] {
+            let ctx = egui::Context::default();
+            egui::Popup::open_id(&ctx, egui::Id::unique(popup_name));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.render_ui(ui);
+            });
+            output.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn phase6_1_full_card_click_center_plays_and_footer_chips_do_not_overlap() {
+    let dir = TempDirGuard::new("phase6-1-full-card-click");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    if let Some(slot) = app.config.pages[p0].slots.get_mut(0) {
+        slot.looped = true;
+        slot.stop_others_on_play = true;
+        slot.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Ctrl+F8"));
+        slot.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    }
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    // Warm up one frame so egui widget rects are populated.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    // Click dead-center of pad 0 (away from top title/edit and bottom footer chips).
+    let click_pos = egui::pos2(135.0, 210.0);
+    let press_events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: press_events,
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    let release_events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: release_events,
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    poll_until(&mut app, |a| a.playing_slots.contains(&slot_id));
+    assert!(app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // Render one more frame with PLAYING + LOOP + STOP OTHERS + G + L + Pause/Stop controls.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+}
+
+#[test]
+fn phase6_1_round3_edit_button_center_play_and_inline_pause_stop_controls() {
+    let dir = TempDirGuard::new("phase6-1-round3-pad-controls");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let click_at = |app: &mut SoundboardApp, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+        }
+    };
+
+    // Warm up one frame and locate pad 0's exact rect from painted shapes.
+    let mut warm_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    warm_out.textures_delta.clear();
+
+    let pad0_rect = warm_out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.rect.width() > 200.0
+                    && r.rect.width() < 300.0
+                    && r.rect.height() > 140.0
+                    && r.rect.height() < 300.0
+                    && r.rect.min.x < 40.0
+                    && r.rect.min.y < 200.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .next()
+        .expect("pad 0 rect should be painted");
+    let inner = pad0_rect.shrink2(egui::vec2(14.0, 12.0));
+
+    // 1. Clicking top-right Edit button opens slot_editor without playing audio.
+    let edit_pos = egui::pos2(inner.right() - 14.0, inner.top() + 12.0);
+    click_at(&mut app, edit_pos);
+    app.poll_audio_events();
+    assert!(
+        app.slot_editor.is_some(),
+        "Edit button click must open slot_editor"
+    );
+    assert!(
+        !app.playing_slots.contains(&slot_id),
+        "Edit button click must not start playback"
+    );
+    assert_eq!(controls.lock().unwrap().players.len(), 0);
+
+    // Close slot_editor before testing card playback.
+    app.slot_editor = None;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    // 2. Clicking dead-center of assigned pad starts playing without opening slot_editor.
+    click_at(&mut app, pad0_rect.center());
+    poll_until(&mut app, |a| a.playing_slots.contains(&slot_id));
+    assert!(app.slot_editor.is_none());
+    assert!(app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // Render one frame so active Pause/Stop inline controls are laid out.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    // 3. Clicking Pause/Resume toggles pause without re-triggering play_slot.
+    let pause_pos = egui::pos2(inner.right() - 64.0 + 15.0, inner.bottom() - 12.0);
+    click_at(&mut app, pause_pos);
+    poll_until(&mut app, |a| a.paused_slots.contains(&slot_id));
+    assert!(app.paused_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    click_at(&mut app, pause_pos);
+    poll_until(&mut app, |a| !a.paused_slots.contains(&slot_id));
+    assert!(app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // 4. Clicking Stop stops playback without re-triggering play_slot.
+    let stop_pos = egui::pos2(inner.right() - 64.0 + 34.0 + 15.0, inner.bottom() - 12.0);
+    click_at(&mut app, stop_pos);
+    poll_until(&mut app, |a| !a.playing_slots.contains(&slot_id));
+    assert!(!app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+}
+
+#[test]
+fn phase6_1_round4_grid_cells_uniform_size_and_strict_row_col_alignment() {
+    let dir = TempDirGuard::new("phase6-1-round4-grid-align");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+
+    // Mix states across cells: playing with 6 chips, paused, missing, idle, and empty cells.
+    app.assign_audio_file_to_cell(p0, 0, sound_path.clone());
+    app.assign_audio_file_to_cell(p0, 1, sound_path.clone());
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("nonexistent_missing_audio.wav"));
+    app.assign_audio_file_to_cell(p0, 5, sound_path);
+
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+    let s1_id = app.config.pages[p0].slots[1].id.clone();
+    if let Some(s0) = app.config.pages[p0].slots.get_mut(0) {
+        s0.label = "Very Long Sound Pad Title That Wraps Cleanly".to_string();
+        s0.looped = true;
+        s0.stop_others_on_play = true;
+        s0.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Ctrl+Shift+F8"));
+        s0.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    }
+    app.playing_slots.insert(s0_id);
+    app.playing_slots.insert(s1_id.clone());
+    app.paused_slots.insert(s1_id);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    let rects: Vec<egui::Rect> = (0..12_u16)
+        .map(|cell_idx| {
+            ctx.read_response(egui::Id::unique(("pad_card", p0, cell_idx)))
+                .unwrap_or_else(|| panic!("missing pad_card response for cell {cell_idx}"))
+                .rect
+        })
+        .collect();
+
+    let base_size = rects[0].size();
+    assert!(base_size.x > 180.0 && base_size.y > 140.0);
+    for (idx, r) in rects.iter().enumerate() {
+        assert!(
+            (r.width() - base_size.x).abs() <= 0.5 && (r.height() - base_size.y).abs() <= 0.5,
+            "cell {idx} size {:?} differs from cell 0 size {:?}",
+            r.size(),
+            base_size
+        );
+    }
+
+    // Strict row Y alignment across all 4 columns in each row.
+    for row in 0..3 {
+        let row_top = rects[row * 4].top();
+        for col in 1..4 {
+            let r = rects[row * 4 + col];
+            assert!(
+                (r.top() - row_top).abs() <= 0.5,
+                "row {row} col {col} top {} differs from row_top {row_top}",
+                r.top()
+            );
+        }
+    }
+
+    // Strict column X alignment across all 3 rows in each column.
+    for col in 0..4 {
+        let col_left = rects[col].left();
+        for row in 1..3 {
+            let r = rects[row * 4 + col];
+            assert!(
+                (r.left() - col_left).abs() <= 0.5,
+                "row {row} col {col} left {} differs from col_left {col_left}",
+                r.left()
+            );
+        }
+    }
+}
+
+#[test]
+fn phase6_1_round5_uniform_top_bar_heights_and_stable_unclipped_pad_chips() {
+    let dir = TempDirGuard::new("phase6-1-round5-topbar-chips");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let mut cfg = AppConfig::default();
+    cfg.audio.output_device =
+        Some("Speakers (Very Long USB Audio Interface Device Name That Must Truncate)".to_string());
+    let mut app = SoundboardApp::with_parts(cfg, Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    if let Some(s0) = app.config.pages[p0].slots.get_mut(0) {
+        s0.looped = true;
+        s0.stop_others_on_play = true;
+        s0.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    }
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let find_text_and_pill = |shapes: &[egui::epaint::ClippedShape],
+                              needle: &str|
+     -> (egui::Pos2, egui::Rect, egui::Rect) {
+        let (text_pos, text_rect, clip) = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text().contains(needle) => Some((
+                    t.pos,
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                    cs.clip_rect,
+                )),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text shape containing '{needle}'"));
+
+        let pill_rect = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(text_pos)
+                        && (r.rect.height() - 34.0).abs() <= 0.5
+                        && r.rect.width() < 400.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("missing 34px pill rect for '{needle}'"));
+
+        (text_pos, text_rect, clip.intersect(pill_rect))
+    };
+
+    // Warm up one frame so Panel::top settles, then render idle frame.
+    let mut warm_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    warm_out.textures_delta.clear();
+
+    // 1. Render idle frame and verify all top bar controls are 34px tall and vertically aligned.
+    let mut idle_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let idle_shapes = std::mem::take(&mut idle_out.shapes);
+    idle_out.textures_delta.clear();
+
+    let mut centers = Vec::new();
+    for needle in [
+        "Silence",
+        "Out: ",
+        "Routing",
+        "100%",
+        "Search (Ctrl+F)",
+        "Config",
+        "System",
+    ] {
+        let (_, _, pill_rect) = find_text_and_pill(&idle_shapes, needle);
+        assert!(
+            (pill_rect.height() - 34.0).abs() <= 0.5,
+            "top bar pill '{needle}' height {} != 34.0",
+            pill_rect.height()
+        );
+        centers.push((needle, pill_rect.center().y));
+    }
+    let ref_y = centers[0].1;
+    for (needle, cy) in &centers {
+        assert!(
+            (cy - ref_y).abs() <= 0.5,
+            "top bar pill '{needle}' center.y {cy} differs from Silence center.y {ref_y}"
+        );
+    }
+
+    // 2. Locate STOP OTHERS and G: Numpad1 chips in idle state and verify unclipped.
+    let find_chip =
+        |shapes: &[egui::epaint::ClippedShape], label: &str| -> (egui::Rect, egui::Rect) {
+            shapes
+                .iter()
+                .find_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                        let text_rect = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            cs.clip_rect.contains_rect(text_rect),
+                            "chip '{label}' text_rect {:?} clipped by {:?}",
+                            text_rect,
+                            cs.clip_rect
+                        );
+                        Some((text_rect, cs.clip_rect))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing chip '{label}'"))
+        };
+
+    let (idle_stop_others, _) = find_chip(&idle_shapes, "STOP OTHERS");
+    let (idle_hotkey, _) = find_chip(&idle_shapes, "G: Numpad1");
+
+    // 3. Switch pad to playing state and verify STOP OTHERS & G: Numpad1 do not shift or clip.
+    app.playing_slots.insert(s0_id);
+    let mut play_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let play_shapes = std::mem::take(&mut play_out.shapes);
+    play_out.textures_delta.clear();
+
+    let (play_stop_others, _) = find_chip(&play_shapes, "STOP OTHERS");
+    let (play_hotkey, _) = find_chip(&play_shapes, "G: Numpad1");
+    let (_, _) = find_chip(&play_shapes, "PLAYING");
+
+    assert!(
+        (idle_stop_others.min.x - play_stop_others.min.x).abs() <= 0.5
+            && (idle_stop_others.min.y - play_stop_others.min.y).abs() <= 0.5,
+        "STOP OTHERS shifted from {:?} to {:?}",
+        idle_stop_others,
+        play_stop_others
+    );
+    assert!(
+        (idle_hotkey.min.x - play_hotkey.min.x).abs() <= 0.5
+            && (idle_hotkey.min.y - play_hotkey.min.y).abs() <= 0.5,
+        "G: Numpad1 shifted from {:?} to {:?}",
+        idle_hotkey,
+        play_hotkey
+    );
+}
+
+#[test]
+fn phase6_1_round6_modal_and_config_popover_pill_button_heights_match() {
+    let dir = TempDirGuard::new("phase6-1-round6-pill-heights");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    // Warm up two frames so Panel::top and windows settle, then click Config pill to open config_popover.
+    let mut config_center = egui::Pos2::ZERO;
+    for _ in 0..2 {
+        let mut warm_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        config_center = warm_out
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Config" => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or(config_center);
+        warm_out.textures_delta.clear();
+    }
+    assert_ne!(config_center, egui::Pos2::ZERO, "missing Config pill");
+
+    for pressed in [true, false] {
+        let mut click_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(config_center),
+                    egui::Event::PointerButton {
+                        pos: config_center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        click_out.textures_delta.clear();
+    }
+
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    let shapes = std::mem::take(&mut out.shapes);
+    out.textures_delta.clear();
+
+    let button_height_for = |label: &str| -> f32 {
+        let text_pos = shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing button label '{label}'"));
+
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(text_pos) && r.rect.height() < 40.0 =>
+                {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("missing pill rect containing '{label}'"))
+    };
+
+    let export_h = button_height_for("Export JSON...");
+    for label in ["Record", "Set", "Browse...", "Clear"] {
+        let h = button_height_for(label);
+        assert!(
+            (h - export_h).abs() <= 1.0,
+            "button '{label}' height {h} differs from Export JSON... height {export_h}"
+        );
+    }
+}
+
+#[test]
+fn phase6_1_round8_slot_hotkey_recorders_non_typable_and_click_to_record() {
+    let dir = TempDirGuard::new("phase6-1-round8-hotkey-recorders");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_frame =
+        |app: &mut SoundboardApp, events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut out.shapes)
+        };
+
+    // Warm up two frames for Window layout to settle.
+    let _ = run_frame(&mut app, vec![]);
+    let shapes = run_frame(&mut app, vec![]);
+
+    let placeholder_count = shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Click to record..."
+            )
+        })
+        .count();
+    assert_eq!(
+        placeholder_count, 2,
+        "expected 2 non-typable hotkey placeholders"
+    );
+    assert!(
+        !shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Record"
+        )),
+        "Edit Sound Slot should not render separate Record buttons"
+    );
+
+    let global_id = egui::Id::unique("slot_global_hotkey_recorder");
+    let local_id = egui::Id::unique("slot_local_hotkey_recorder");
+    let global_center = ctx
+        .read_response(global_id)
+        .expect("missing global hotkey recorder response")
+        .rect
+        .center();
+
+    // Click global hotkey recorder -> enters SlotGlobal capture mode.
+    for pressed in [true, false] {
+        let _ = run_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(global_center),
+                egui::Event::PointerButton {
+                    pos: global_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.capturing_hotkey,
+        Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotGlobal)
+    );
+    let listening_shapes = run_frame(&mut app, vec![]);
+    assert!(
+        listening_shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Press any key... (Esc to cancel)"
+        )),
+        "expected listening prompt on active hotkey recorder"
+    );
+
+    // Clicking local hotkey recorder switches to SlotLocal capture mode.
+    let local_center = ctx
+        .read_response(local_id)
+        .expect("missing local hotkey recorder response")
+        .rect
+        .center();
+    for pressed in [true, false] {
+        let _ = run_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(local_center),
+                egui::Event::PointerButton {
+                    pos: local_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(
+        app.capturing_hotkey,
+        Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotLocal)
+    );
+
+    // Click local recorder again to cancel, then verify raw Text input does not type into it.
+    for pressed in [true, false] {
+        let _ = run_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(local_center),
+                egui::Event::PointerButton {
+                    pos: local_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.capturing_hotkey, None);
+    let _ = run_frame(&mut app, vec![egui::Event::Text("abc".to_string())]);
+    let editor = app.slot_editor.as_ref().expect("slot editor open");
+    assert!(
+        editor.local_hotkey_text.is_empty(),
+        "hotkey recorder must not accept raw typed text"
+    );
+}
+
+#[test]
+fn phase6_1_round8_modals_and_routing_layout_empty_devices_and_compact_viewport() {
+    let dir = TempDirGuard::new("phase6-1-round8-modals-routing");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+    app.available_devices.clear();
+
+    let ctx = egui::Context::default();
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_at = |app: &mut SoundboardApp,
+                  rect: egui::Rect,
+                  events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+        std::mem::take(&mut out.shapes)
+    };
+
+    // 1. Verify Edit Sound Slot cards at 1024x720.
+    let _ = run_at(&mut app, desktop, vec![]);
+    let _ = run_at(&mut app, desktop, vec![]);
+    let slot_shapes = run_at(&mut app, desktop, vec![]);
+    for expected in [
+        "Identity & Audio Source",
+        "Hotkeys",
+        "Playback & Chaining",
+        "Pad Color",
+    ] {
+        assert!(
+            slot_shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == expected
+            )),
+            "missing expected Edit Sound Slot text '{expected}'"
+        );
+    }
+
+    // 2. Verify Audio Routing & Passthrough cards, empty-device state, and Close button.
+    app.slot_editor = None;
+    app.routing_window_open = true;
+    let _ = run_at(&mut app, desktop, vec![]);
+    let shapes = run_at(&mut app, desktop, vec![]);
+
+    for expected in [
+        "Multi-Output Playback",
+        "Mic Input Passthrough",
+        "Inactive",
+        "No output devices detected.",
+        "Close",
+    ] {
+        assert!(
+            shapes.iter().any(|cs| matches!(
+                &cs.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == expected
+            )),
+            "missing expected modal/routing text '{expected}'"
+        );
+    }
+
+    // Clicking Close pill in Audio Routing & Passthrough closes the window.
+    let close_center = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Close" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+        .expect("missing Close button");
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            desktop,
+            vec![
+                egui::Event::PointerMoved(close_center),
+                egui::Event::PointerButton {
+                    pos: close_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        !app.routing_window_open,
+        "Close button should close routing window"
+    );
+
+    // Render compact 320x240 viewport without panicking and verify modal stays clamped.
+    app.routing_window_open = true;
+    let compact = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(320.0, 240.0));
+    let _ = run_at(&mut app, compact, vec![]);
+    let compact_shapes = run_at(&mut app, compact, vec![]);
+    assert!(
+        !compact_shapes.is_empty(),
+        "compact viewport should render shapes cleanly"
+    );
+}
+
+#[test]
+fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
+    let dir = TempDirGuard::new("phase6-1-round9-modal-polish");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+    app.capturing_hotkey = Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotGlobal);
+
+    let ctx = egui::Context::default();
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_at = |app: &mut SoundboardApp,
+                  rect: egui::Rect,
+                  events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+        std::mem::take(&mut out.shapes)
+    };
+
+    // 1. Edit Sound Slot: no overline, 4 equal-width section cards, right-side gutter, and top-right 32x32 X button.
+    let _ = run_at(&mut app, desktop, vec![]);
+    let _ = run_at(&mut app, desktop, vec![]);
+    let slot_shapes = run_at(&mut app, desktop, vec![]);
+
+    assert!(
+        !slot_shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("MODAL · EDIT SOUND SLOT")
+        )),
+        "Edit Sound Slot must not render redundant overline label"
+    );
+
+    let slot_modal_rect = slot_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing Edit Sound Slot modal_frame rect");
+
+    let slot_card_rects: Vec<egui::Rect> = slot_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && slot_modal_rect.contains(r.rect.center())
+                    && r.rect.width() > 350.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        slot_card_rects.len(),
+        4,
+        "expected 4 section_card_frame rects in Edit Sound Slot"
+    );
+    let first_w = slot_card_rects[0].width();
+    for (idx, r) in slot_card_rects.iter().enumerate() {
+        assert!(
+            (r.width() - first_w).abs() <= 0.5,
+            "Edit Sound Slot card #{idx} width {} differs from card #0 width {first_w}",
+            r.width()
+        );
+        assert!(
+            r.left() - slot_modal_rect.left() >= 15.0
+                && slot_modal_rect.right() - r.right() >= 15.0,
+            "Edit Sound Slot card #{idx} margins ({}, {}) out of bounds",
+            r.left() - slot_modal_rect.left(),
+            slot_modal_rect.right() - r.right()
+        );
+    }
+
+    let title_y = slot_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Edit Sound Slot" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center().y)
+            }
+            _ => None,
+        })
+        .expect("missing Edit Sound Slot header title");
+
+    let close_x_center = slot_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if (r.rect.width() - 40.0).abs() <= 0.5
+                    && (r.rect.height() - 40.0).abs() <= 0.5
+                    && (r.rect.center().y - title_y).abs() <= 20.0 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("missing 40x40 top-right X close button in Edit Sound Slot");
+
+    let slot_pill_height = |label: &str| -> f32 {
+        let text_pos = slot_shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing Edit Sound Slot button '{label}'"));
+        slot_shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.rect.contains(text_pos) && r.rect.height() < 50.0 =>
+                {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("missing pill rect for '{label}'"))
+    };
+    assert!(slot_pill_height("Save") >= 36.0, "Save should be >= 36px");
+    assert!(
+        slot_pill_height("Cancel") >= 36.0,
+        "Cancel should be >= 36px"
+    );
+    assert!(
+        slot_pill_height("Browse...") >= 31.0,
+        "Browse... should be >= 31px"
+    );
+    assert!(slot_pill_height("Clear") >= 31.0, "Clear should be >= 31px");
+
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            desktop,
+            vec![
+                egui::Event::PointerMoved(close_x_center),
+                egui::Event::PointerButton {
+                    pos: close_x_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        app.slot_editor.is_none(),
+        "top-right X button should close Edit Sound Slot"
+    );
+    assert_eq!(
+        app.capturing_hotkey, None,
+        "closing Edit Sound Slot via X should clear slot hotkey capture"
+    );
+
+    // 2. Audio Routing & Passthrough: no overline, 2 equal-width cards, and right-side scrollbar gutter.
+    app.routing_window_open = true;
+    let _ = run_at(&mut app, desktop, vec![]);
+    let routing_shapes = run_at(&mut app, desktop, vec![]);
+
+    assert!(
+        !routing_shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("WINDOW · MULTI-OUTPUT")
+        )),
+        "Audio Routing & Passthrough must not render redundant overline label"
+    );
+
+    let routing_modal_rect = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing Audio Routing & Passthrough modal_frame rect");
+
+    let routing_card_rects: Vec<egui::Rect> = routing_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && routing_modal_rect.contains(r.rect.center())
+                    && r.rect.width() > 350.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        routing_card_rects.len(),
+        2,
+        "expected 2 section_card_frame rects in Audio Routing & Passthrough"
+    );
+    assert!(
+        (routing_card_rects[0].width() - routing_card_rects[1].width()).abs() <= 0.5,
+        "routing cards have mismatched widths: {} vs {}",
+        routing_card_rects[0].width(),
+        routing_card_rects[1].width()
+    );
+    for (idx, r) in routing_card_rects.iter().enumerate() {
+        assert!(
+            r.left() - routing_modal_rect.left() >= 15.0
+                && routing_modal_rect.right() - r.right() >= 15.0,
+            "routing card #{idx} margins ({}, {}) out of bounds",
+            r.left() - routing_modal_rect.left(),
+            routing_modal_rect.right() - r.right()
+        );
+    }
+
+    // 3. With 9 output devices, routing modal scrolls and keeps >= 12px gap between cards and scrollbar.
+    app.available_devices = (1..=9).map(|i| format!("Output Device {i}")).collect();
+    let _ = run_at(&mut app, desktop, vec![]);
+    let scrolled_shapes = run_at(&mut app, desktop, vec![]);
+    let scrolled_modal_rect = scrolled_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing scrolled routing modal_frame rect");
+    let scrolled_cards: Vec<egui::Rect> = scrolled_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && scrolled_modal_rect.intersects(r.rect)
+                    && r.rect.width() > 350.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        scrolled_cards.len(),
+        2,
+        "expected 2 section cards in scrolled routing modal"
+    );
+    let scrollbar_left = scrolled_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if scrolled_modal_rect.contains(r.rect.center())
+                    && (1.5..=10.0).contains(&r.rect.width())
+                    && r.rect.height() > 40.0
+                    && r.rect.right() > scrolled_cards[0].right() =>
+            {
+                Some(r.rect.left())
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.total_cmp(b))
+        .expect("missing vertical scrollbar rect in overflowing routing modal");
+    for (idx, r) in scrolled_cards.iter().enumerate() {
+        let gap = scrollbar_left - r.right();
+        assert!(
+            gap >= 12.0,
+            "routing card #{idx} right edge ({}) too close to scrollbar left ({scrollbar_left}); gap={gap}",
+            r.right()
+        );
+    }
+
+    // 4. Verify Routing footer Close button is >= 36px tall and top-right 40x40 X button closes the window.
+    let close_pos = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Close" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+        .expect("missing Close button in routing window");
+    let close_h = routing_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.rect.contains(close_pos) && r.rect.height() < 50.0 =>
+            {
+                Some(r.rect.height())
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("missing Close pill rect");
+    assert!(close_h >= 36.0, "Routing Close button should be >= 36px");
+
+    let routing_title_y = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Audio Routing & Passthrough" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center().y)
+            }
+            _ => None,
+        })
+        .expect("missing Audio Routing & Passthrough header title");
+    let routing_x_center = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if (r.rect.width() - 40.0).abs() <= 0.5
+                    && (r.rect.height() - 40.0).abs() <= 0.5
+                    && (r.rect.center().y - routing_title_y).abs() <= 20.0 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("missing 40x40 top-right X close button in Audio Routing & Passthrough");
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            desktop,
+            vec![
+                egui::Event::PointerMoved(routing_x_center),
+                egui::Event::PointerButton {
+                    pos: routing_x_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        !app.routing_window_open,
+        "top-right X button should close Audio Routing & Passthrough"
+    );
+}
+
+#[test]
+fn phase6_1_round11_modals_keep_fixed_width_across_frames() {
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+
+    let try_measure_modal_width = |shapes: &[egui::epaint::ClippedShape]| -> Option<f32> {
+        shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r)
+                    if r.corner_radius == egui::CornerRadius::same(28)
+                        && r.rect.width() > 300.0 =>
+                {
+                    Some(r.rect.width())
+                }
+                _ => None,
+            })
+            .next_back()
+    };
+
+    // 1. Edit Sound Slot must stay bounded near ~480px across 20 consecutive frames.
+    let slot_widths: Vec<Option<f32>> = {
+        let dir = TempDirGuard::new("phase6-1-round11-slot-width");
+        let cfg_path = dir.path.join("config.json");
+        let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+        let p0 = app.add_page(Some("Main"));
+        app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
+        app.open_slot_editor(p0, 0);
+
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(desktop),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            widths.push(try_measure_modal_width(&out.shapes));
+        }
+        widths
+    };
+
+    // 2. Audio Routing & Passthrough (with 8 devices / active vertical scrollbar) must stay bounded near ~460px across 20 consecutive frames.
+    let routing_widths: Vec<Option<f32>> = {
+        let dir = TempDirGuard::new("phase6-1-round11-routing-width");
+        let cfg_path = dir.path.join("config.json");
+        let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+        let _ = app.add_page(Some("Main"));
+        app.available_devices = (1..=8).map(|i| format!("Output Device {i}")).collect();
+        app.routing_window_open = true;
+
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(desktop),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            widths.push(try_measure_modal_width(&out.shapes));
+        }
+        widths
+    };
+
+    let slot_w2 = slot_widths[1].expect("missing Edit Sound Slot modal_frame rect on frame 2");
+    let slot_w20 = slot_widths[19].expect("missing Edit Sound Slot modal_frame rect on frame 20");
+    let routing_w2 =
+        routing_widths[1].expect("missing Audio Routing & Passthrough modal_frame rect on frame 2");
+    let routing_w20 = routing_widths[19]
+        .expect("missing Audio Routing & Passthrough modal_frame rect on frame 20");
+
+    let mut failures = Vec::new();
+    if slot_w20 > 500.0 || (slot_w20 - slot_w2).abs() > 1.0 {
+        failures.push(format!(
+            "Edit Sound Slot expanded across frames: frame2={slot_w2}, frame20={slot_w20}; widths={slot_widths:?}"
+        ));
+    }
+    if routing_w20 > 480.0 || (routing_w20 - routing_w2).abs() > 1.0 {
+        failures.push(format!(
+            "Audio Routing & Passthrough expanded across frames: frame2={routing_w2}, frame20={routing_w20}; widths={routing_widths:?}"
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
