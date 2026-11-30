@@ -2473,7 +2473,7 @@ fn phase6_1_round6_modal_and_config_popover_pill_button_heights_match() {
                 }
                 _ => None,
             })
-            .next()
+            .next_back()
             .unwrap_or_else(|| panic!("missing pill rect containing '{label}'"))
     };
 
@@ -2811,8 +2811,10 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
             r.width()
         );
         assert!(
-            slot_modal_rect.right() - r.right() >= 28.0,
-            "Edit Sound Slot card #{idx} right edge too close to modal edge (gap={})",
+            r.left() - slot_modal_rect.left() >= 15.0
+                && slot_modal_rect.right() - r.right() >= 15.0,
+            "Edit Sound Slot card #{idx} margins ({}, {}) out of bounds",
+            r.left() - slot_modal_rect.left(),
             slot_modal_rect.right() - r.right()
         );
     }
@@ -2831,15 +2833,15 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
         .iter()
         .find_map(|cs| match &cs.shape {
             egui::epaint::Shape::Rect(r)
-                if (r.rect.width() - 32.0).abs() <= 0.5
-                    && (r.rect.height() - 32.0).abs() <= 0.5
-                    && (r.rect.center().y - title_y).abs() <= 16.0 =>
+                if (r.rect.width() - 36.0).abs() <= 0.5
+                    && (r.rect.height() - 36.0).abs() <= 0.5
+                    && (r.rect.center().y - title_y).abs() <= 18.0 =>
             {
                 Some(r.rect.center())
             }
             _ => None,
         })
-        .expect("missing 32x32 top-right X close button in Edit Sound Slot");
+        .expect("missing 36x36 top-right X close button in Edit Sound Slot");
 
     for pressed in [true, false] {
         let _ = run_at(
@@ -2916,9 +2918,68 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
     );
     for (idx, r) in routing_card_rects.iter().enumerate() {
         assert!(
-            routing_modal_rect.right() - r.right() >= 28.0,
-            "routing card #{idx} right edge too close to modal/scrollbar edge (gap={})",
+            r.left() - routing_modal_rect.left() >= 15.0
+                && routing_modal_rect.right() - r.right() >= 15.0,
+            "routing card #{idx} margins ({}, {}) out of bounds",
+            r.left() - routing_modal_rect.left(),
             routing_modal_rect.right() - r.right()
+        );
+    }
+
+    // 3. With 9 output devices, routing modal scrolls and keeps >= 12px gap between cards and scrollbar.
+    app.available_devices = (1..=9).map(|i| format!("Output Device {i}")).collect();
+    let _ = run_at(&mut app, desktop, vec![]);
+    let scrolled_shapes = run_at(&mut app, desktop, vec![]);
+    let scrolled_modal_rect = scrolled_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing scrolled routing modal_frame rect");
+    let scrolled_cards: Vec<egui::Rect> = scrolled_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && scrolled_modal_rect.intersects(r.rect)
+                    && r.rect.width() > 350.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        scrolled_cards.len(),
+        2,
+        "expected 2 section cards in scrolled routing modal"
+    );
+    let scrollbar_left = scrolled_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if scrolled_modal_rect.contains(r.rect.center())
+                    && (1.5..=10.0).contains(&r.rect.width())
+                    && r.rect.height() > 40.0
+                    && r.rect.right() > scrolled_cards[0].right() =>
+            {
+                Some(r.rect.left())
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.total_cmp(b))
+        .expect("missing vertical scrollbar rect in overflowing routing modal");
+    for (idx, r) in scrolled_cards.iter().enumerate() {
+        let gap = scrollbar_left - r.right();
+        assert!(
+            gap >= 12.0,
+            "routing card #{idx} right edge ({}) too close to scrollbar left ({scrollbar_left}); gap={gap}",
+            r.right()
         );
     }
 }

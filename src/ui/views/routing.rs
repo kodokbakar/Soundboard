@@ -49,9 +49,17 @@ impl SoundboardApp {
             .default_height(max_h)
             .max_width(max_w)
             .show(ctx, |ui| {
+                let scroll = &mut ui.style_mut().spacing.scroll;
+                scroll.floating = false;
+                scroll.bar_width = 8.0;
+                scroll.bar_inner_margin = 14.0;
+                scroll.bar_outer_margin = 2.0;
+
                 egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
                     .max_height(max_h)
                     .show(ui, |ui| {
+                        let content_w = ui.available_width();
                         egui::Frame::new()
                             .inner_margin(egui::Margin {
                                 left: 0,
@@ -60,20 +68,21 @@ impl SoundboardApp {
                                 bottom: 0,
                             })
                             .show(ui, |ui| {
-                                let content_w = ui.available_width();
-                                let inner_card_w = (content_w - 24.0).max(160.0);
+                                let inner_w = (content_w - 14.0).max(160.0);
+                                let inner_card_w = (inner_w - 24.0).max(160.0);
+                                let footer_w = inner_w;
                                 let label_w = if inner_card_w >= 320.0 { 132.0 } else { 96.0 };
                                 let ctrl_w = (inner_card_w - label_w - 10.0).max(110.0);
 
-                                theme::section_card_frame(palette).show(ui, |ui| {
-                                    ui.set_min_width(inner_card_w);
+                        theme::section_card_frame(palette).show(ui, |ui| {
+                            ui.set_width(inner_card_w);
 
-                                    ui.label(
-                                        egui::RichText::new("Multi-Output Playback")
-                                            .size(TYPE_TITLE_MD)
-                                            .strong()
-                                            .color(palette.on_surface),
-                                    );
+                            ui.label(
+                                egui::RichText::new("Multi-Output Playback")
+                                    .size(TYPE_TITLE_MD)
+                                    .strong()
+                                    .color(palette.on_surface),
+                            );
                             ui.add_space(4.0);
 
                             let primary_resolved = self
@@ -169,19 +178,22 @@ impl SoundboardApp {
                                 });
 
                             ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(
-                                    "Note: Multiple OS output streams run on independent hardware clocks and may drift slightly.",
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Note: Multiple OS output streams run on independent hardware clocks and may drift slightly.",
+                                    )
+                                    .size(TYPE_LABEL_SM)
+                                    .color(palette.on_surface_variant),
                                 )
-                                .size(TYPE_LABEL_SM)
-                                .color(palette.on_surface_variant),
+                                .wrap(),
                             );
                         });
 
                         ui.add_space(8.0);
 
                         theme::section_card_frame(palette).show(ui, |ui| {
-                            ui.set_min_width(inner_card_w);
+                            ui.set_width(inner_card_w);
 
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -266,12 +278,15 @@ impl SoundboardApp {
 
                                     ui.label("Target Output Devices");
                                     ui.vertical(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "When none selected, follows Soundboard outputs.",
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(
+                                                    "When none selected, follows Soundboard outputs.",
+                                                )
+                                                .size(TYPE_LABEL_SM)
+                                                .color(palette.on_surface_variant),
                                             )
-                                            .size(TYPE_LABEL_SM)
-                                            .color(palette.on_surface_variant),
+                                            .wrap(),
                                         );
                                         if self.available_devices.is_empty() {
                                             ui.label(
@@ -363,12 +378,15 @@ impl SoundboardApp {
                                     .corner_radius(egui::CornerRadius::same(SHAPE_MD))
                                     .inner_margin(egui::Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Caution: Routing live mic to your primary speakers can cause audio feedback.",
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(
+                                                    "Caution: Routing live mic to your primary speakers can cause audio feedback.",
+                                                )
+                                                .size(TYPE_BODY_SM)
+                                                .color(palette.on_warning_container),
                                             )
-                                            .size(TYPE_BODY_SM)
-                                            .color(palette.on_warning_container),
+                                            .wrap(),
                                         );
                                     });
                             }
@@ -389,30 +407,37 @@ impl SoundboardApp {
                             } else {
                                 self.passthrough_active_outputs.join(", ")
                             };
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Passthrough Status: {status} | Input: {in_str} | Outputs: {out_str}"
-                                ))
-                                .size(TYPE_LABEL_SM)
-                                .color(palette.on_surface_variant),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "Passthrough Status: {status} | Input: {in_str} | Outputs: {out_str}"
+                                    ))
+                                    .size(TYPE_LABEL_SM)
+                                    .color(palette.on_surface_variant),
+                                )
+                                .wrap(),
                             );
                         });
 
                         ui.add_space(4.0);
                         ui.separator();
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::pill_button(
-                                ui,
-                                "Close",
-                                palette.surface_container,
-                                palette.on_surface_variant,
-                                egui::Stroke::new(1.0, palette.outline_variant),
-                            )
-                            .clicked()
-                            {
-                                close_clicked = true;
-                            }
-                        });
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(footer_w, 28.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if theme::pill_button(
+                                    ui,
+                                    "Close",
+                                    palette.surface_container,
+                                    palette.on_surface_variant,
+                                    egui::Stroke::new(1.0, palette.outline_variant),
+                                )
+                                .clicked()
+                                {
+                                    close_clicked = true;
+                                }
+                            },
+                        );
                             });
                     });
             });

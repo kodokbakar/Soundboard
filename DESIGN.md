@@ -1,6 +1,6 @@
 # Soundboard (`soundboard-kb`) — Material 3 Expressive Design System
 
-**Status:** Phase 6.1 Implementation Record (`feat/phase6-1-m3e-redesign`, Round 9)  
+**Status:** Phase 6.1 Implementation Record (`feat/phase6-1-m3e-redesign`, Round 10)  
 **Target:** Desktop Rust Application (`eframe` / `egui` `0.37`) · **Reference Layout:** `Soundboard-App.figcraft` (Variant A)
 
 ---
@@ -128,8 +128,8 @@ Default startup window geometry is **`1024×720`** (minimum **`320×240`**) with
 
 All floating windows (`Edit Sound Slot`, `Page Settings`, `Missing Audio Files`, `Audio Routing & Passthrough`, and Confirmation Dialogs) use `theme::modal_frame(palette)`: `SHAPE_XL` (`28px`) corner radius, `surface_container_high` fill, `1px outline_variant` stroke, `16px` inner margin, `Shadow::NONE`, viewport clamping (`max_w = avail.width() - 24`, `max_h = avail.height() - 56` on general modals, `avail.height() - 32` on `Audio Routing & Passthrough`, and `scroll_max_h = avail.height() - 92` beneath the pinned header of `Edit Sound Slot`), and an internal `ScrollArea::vertical()`.
 
-- **`Edit Sound Slot` (`480px` default width):** Uses `.title_bar(false)` with a pinned custom header (`TYPE_HEADLINE_SM` `"Edit Sound Slot"` left, `32×32px` `icons::icon_pill_button(Icon::X)` close button right, `ui.separator()`), `14px` right scrollbar gutter inside `ScrollArea`, and 4 equal-width `theme::section_card_frame` cards (`ui.set_min_width(inner_card_w)` for `Identity & Audio Source`, `Hotkeys`, `Playback & Chaining`, `Pad Color`) with aligned 2-column `egui::Grid` rows (`118px` label column on `>= 320px`, `86px` on compact widths), `error_container` validation banner, and a split footer (`Clear Slot` left, `Save` + `Cancel` right on `>= 280px`).
-- **`Audio Routing & Passthrough` (`460px` default width):** Uses a `14px` right scrollbar gutter inside `ScrollArea` and 2 equal-width `theme::section_card_frame` cards (`ui.set_min_width(inner_card_w)` for `Multi-Output Playback` and `Mic Input Passthrough` with live `Active`/`Inactive` pill badge, `Target Output Devices` empty-state handling, `warning_container` feedback caution, and bottom summary strip) plus a right-aligned `Close` footer.
+- **`Edit Sound Slot` (`480px` default width):** Uses `.title_bar(false)` with a pinned custom header (`TYPE_HEADLINE_SM` `"Edit Sound Slot"` left, `36×36px` `icons::icon_pill_button(Icon::X, 18.0)` close button right, `ui.separator()`), dedicated non-floating scrollbar lane (`scroll.floating = false`, `bar_width = 8px`, `bar_inner_margin = 14px`), and 4 equal-width `theme::section_card_frame` cards (`ui.set_width(inner_card_w)` for `Identity & Audio Source`, `Hotkeys`, `Playback & Chaining`, `Pad Color`) with aligned 2-column `egui::Grid` rows (`134px` label column on `>= 320px`, `86px` on compact widths), `error_container` validation banner, and a split footer (`Clear Slot` left, `Save` + `Cancel` right on `>= 280px`).
+- **`Audio Routing & Passthrough` (`460px` default width):** Uses a dedicated non-floating scrollbar lane (`scroll.floating = false`, `bar_width = 8px`, `bar_inner_margin = 14px`) plus a `14px` inner right gutter inside `ScrollArea` and 2 equal-width `theme::section_card_frame` cards (`ui.set_width(inner_card_w)` for `Multi-Output Playback` and `Mic Input Passthrough` with live `Active`/`Inactive` pill badge, `Target Output Devices` empty-state handling, `warning_container` feedback caution, and bottom summary strip) plus a right-aligned `Close` footer.
 
 ---
 
