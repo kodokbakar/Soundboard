@@ -52,24 +52,28 @@ impl SoundboardApp {
                 egui::ScrollArea::vertical()
                     .max_height(max_h)
                     .show(ui, |ui| {
-                        theme::overline_label(
-                            ui,
-                            "WINDOW · MULTI-OUTPUT & MIC PASSTHROUGH",
-                            palette,
-                        );
-                        ui.add_space(6.0);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 14,
+                                top: 0,
+                                bottom: 0,
+                            })
+                            .show(ui, |ui| {
+                                let content_w = ui.available_width();
+                                let inner_card_w = (content_w - 24.0).max(160.0);
+                                let label_w = if inner_card_w >= 320.0 { 132.0 } else { 96.0 };
+                                let ctrl_w = (inner_card_w - label_w - 10.0).max(110.0);
 
-                        theme::section_card_frame(palette).show(ui, |ui| {
-                            let card_w = ui.available_width();
-                            let label_w = if card_w >= 320.0 { 132.0 } else { 96.0 };
-                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+                                theme::section_card_frame(palette).show(ui, |ui| {
+                                    ui.set_min_width(inner_card_w);
 
-                            ui.label(
-                                egui::RichText::new("Multi-Output Playback")
-                                    .size(TYPE_TITLE_MD)
-                                    .strong()
-                                    .color(palette.on_surface),
-                            );
+                                    ui.label(
+                                        egui::RichText::new("Multi-Output Playback")
+                                            .size(TYPE_TITLE_MD)
+                                            .strong()
+                                            .color(palette.on_surface),
+                                    );
                             ui.add_space(4.0);
 
                             let primary_resolved = self
@@ -177,9 +181,7 @@ impl SoundboardApp {
                         ui.add_space(8.0);
 
                         theme::section_card_frame(palette).show(ui, |ui| {
-                            let card_w = ui.available_width();
-                            let label_w = if card_w >= 320.0 { 132.0 } else { 96.0 };
-                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+                            ui.set_min_width(inner_card_w);
 
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -411,6 +413,7 @@ impl SoundboardApp {
                                 close_clicked = true;
                             }
                         });
+                            });
                     });
             });
 

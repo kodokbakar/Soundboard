@@ -1,7 +1,10 @@
 use eframe::egui;
 
 use crate::model::{MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM};
-use crate::ui::theme::{self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_LABEL_SM, TYPE_TITLE_MD};
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::{
+    self, M3Palette, SHAPE_MD, TYPE_BODY_SM, TYPE_HEADLINE_SM, TYPE_LABEL_SM, TYPE_TITLE_MD,
+};
 use crate::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
 
 impl SoundboardApp {
@@ -20,7 +23,7 @@ impl SoundboardApp {
         let ctx = ui.ctx();
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
-        let max_h = (avail.height() - 32.0).max(120.0);
+        let scroll_max_h = (avail.height() - 92.0).max(96.0);
 
         let default_pos = egui::pos2(
             (avail.center().x - 240.0).max(avail.left() + 12.0),
@@ -28,36 +31,68 @@ impl SoundboardApp {
         );
 
         egui::Window::new("Edit Sound Slot")
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .default_pos(default_pos)
             .frame(theme::modal_frame(palette))
             .default_width(480.0_f32.min(max_w))
-            .default_height(max_h)
+            .default_height(scroll_max_h)
             .max_width(max_w)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(max_h)
-                    .show(ui, |ui| {
-                        theme::overline_label(
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Edit Sound Slot")
+                            .size(TYPE_HEADLINE_SM)
+                            .strong()
+                            .color(palette.on_surface),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_pill_button(
                             ui,
-                            &format!("MODAL · EDIT SOUND SLOT #{}", editor.cell_index + 1),
-                            palette,
-                        );
-                        ui.add_space(6.0);
+                            Icon::X,
+                            16.0,
+                            egui::vec2(32.0, 32.0),
+                            palette.surface_container,
+                            palette.on_surface_variant,
+                            egui::Stroke::new(1.0, palette.outline_variant),
+                        )
+                        .on_hover_text("Close")
+                        .clicked()
+                        {
+                            keep_open = false;
+                        }
+                    });
+                });
+                ui.separator();
+                ui.add_space(4.0);
 
-                        // Card 1: Identity & Audio Source
-                        theme::section_card_frame(palette).show(ui, |ui| {
-                            let card_w = ui.available_width();
-                            let label_w = if card_w >= 320.0 { 118.0 } else { 86.0 };
-                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+                egui::ScrollArea::vertical()
+                    .max_height(scroll_max_h)
+                    .show(ui, |ui| {
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 14,
+                                top: 0,
+                                bottom: 0,
+                            })
+                            .show(ui, |ui| {
+                                let content_w = ui.available_width();
+                                let inner_card_w = (content_w - 24.0).max(160.0);
+                                let label_w = if inner_card_w >= 320.0 { 118.0 } else { 86.0 };
+                                let ctrl_w = (inner_card_w - label_w - 10.0).max(110.0);
 
-                            ui.label(
-                                egui::RichText::new("Identity & Audio Source")
-                                    .size(TYPE_TITLE_MD)
-                                    .strong()
-                                    .color(palette.on_surface),
-                            );
+                                // Card 1: Identity & Audio Source
+                                theme::section_card_frame(palette).show(ui, |ui| {
+                                    ui.set_min_width(inner_card_w);
+
+                                    ui.label(
+                                        egui::RichText::new("Identity & Audio Source")
+                                            .size(TYPE_TITLE_MD)
+                                            .strong()
+                                            .color(palette.on_surface),
+                                    );
                             ui.add_space(4.0);
 
                             egui::Grid::new("slot_editor_identity_grid")
@@ -111,9 +146,7 @@ impl SoundboardApp {
 
                         // Card 2: Hotkeys
                         theme::section_card_frame(palette).show(ui, |ui| {
-                            let card_w = ui.available_width();
-                            let label_w = if card_w >= 320.0 { 118.0 } else { 86.0 };
-                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+                            ui.set_min_width(inner_card_w);
                             let recorder_w = (ctrl_w - 64.0).max(110.0);
 
                             ui.label(
@@ -232,9 +265,7 @@ impl SoundboardApp {
 
                         // Card 3: Playback & Chaining
                         theme::section_card_frame(palette).show(ui, |ui| {
-                            let card_w = ui.available_width();
-                            let label_w = if card_w >= 320.0 { 118.0 } else { 86.0 };
-                            let ctrl_w = (card_w - label_w - 10.0).max(110.0);
+                            ui.set_min_width(inner_card_w);
 
                             ui.label(
                                 egui::RichText::new("Playback & Chaining")
@@ -315,6 +346,7 @@ impl SoundboardApp {
 
                         // Card 4: Pad Color
                         theme::section_card_frame(palette).show(ui, |ui| {
+                            ui.set_min_width(inner_card_w);
                             ui.label(
                                 egui::RichText::new("Pad Color")
                                     .size(TYPE_TITLE_MD)
@@ -395,6 +427,7 @@ impl SoundboardApp {
                                 .corner_radius(egui::CornerRadius::same(SHAPE_MD))
                                 .inner_margin(egui::Margin::symmetric(10, 6))
                                 .show(ui, |ui| {
+                                    ui.set_min_width((content_w - 20.0).max(120.0));
                                     ui.label(
                                         egui::RichText::new(err)
                                             .size(TYPE_BODY_SM)
@@ -485,6 +518,7 @@ impl SoundboardApp {
                                 }
                             });
                         }
+                            });
                     });
             });
 

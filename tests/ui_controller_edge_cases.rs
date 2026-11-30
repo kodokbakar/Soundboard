@@ -2731,3 +2731,194 @@ fn phase6_1_round8_modals_and_routing_layout_empty_devices_and_compact_viewport(
         "compact viewport should render shapes cleanly"
     );
 }
+
+#[test]
+fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
+    let dir = TempDirGuard::new("phase6-1-round9-modal-polish");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Main"));
+    app.open_slot_editor(p0, 0);
+    app.capturing_hotkey = Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotGlobal);
+
+    let ctx = egui::Context::default();
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_at = |app: &mut SoundboardApp,
+                  rect: egui::Rect,
+                  events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+        std::mem::take(&mut out.shapes)
+    };
+
+    // 1. Edit Sound Slot: no overline, 4 equal-width section cards, right-side gutter, and top-right 32x32 X button.
+    let _ = run_at(&mut app, desktop, vec![]);
+    let _ = run_at(&mut app, desktop, vec![]);
+    let slot_shapes = run_at(&mut app, desktop, vec![]);
+
+    assert!(
+        !slot_shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("MODAL · EDIT SOUND SLOT")
+        )),
+        "Edit Sound Slot must not render redundant overline label"
+    );
+
+    let slot_modal_rect = slot_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing Edit Sound Slot modal_frame rect");
+
+    let slot_card_rects: Vec<egui::Rect> = slot_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && slot_modal_rect.contains(r.rect.center())
+                    && r.rect.width() > 350.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        slot_card_rects.len(),
+        4,
+        "expected 4 section_card_frame rects in Edit Sound Slot"
+    );
+    let first_w = slot_card_rects[0].width();
+    for (idx, r) in slot_card_rects.iter().enumerate() {
+        assert!(
+            (r.width() - first_w).abs() <= 0.5,
+            "Edit Sound Slot card #{idx} width {} differs from card #0 width {first_w}",
+            r.width()
+        );
+        assert!(
+            slot_modal_rect.right() - r.right() >= 28.0,
+            "Edit Sound Slot card #{idx} right edge too close to modal edge (gap={})",
+            slot_modal_rect.right() - r.right()
+        );
+    }
+
+    let title_y = slot_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Edit Sound Slot" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center().y)
+            }
+            _ => None,
+        })
+        .expect("missing Edit Sound Slot header title");
+
+    let close_x_center = slot_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if (r.rect.width() - 32.0).abs() <= 0.5
+                    && (r.rect.height() - 32.0).abs() <= 0.5
+                    && (r.rect.center().y - title_y).abs() <= 16.0 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("missing 32x32 top-right X close button in Edit Sound Slot");
+
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            desktop,
+            vec![
+                egui::Event::PointerMoved(close_x_center),
+                egui::Event::PointerButton {
+                    pos: close_x_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        app.slot_editor.is_none(),
+        "top-right X button should close Edit Sound Slot"
+    );
+    assert_eq!(
+        app.capturing_hotkey, None,
+        "closing Edit Sound Slot via X should clear slot hotkey capture"
+    );
+
+    // 2. Audio Routing & Passthrough: no overline, 2 equal-width cards, and right-side scrollbar gutter.
+    app.routing_window_open = true;
+    let _ = run_at(&mut app, desktop, vec![]);
+    let routing_shapes = run_at(&mut app, desktop, vec![]);
+
+    assert!(
+        !routing_shapes.iter().any(|cs| matches!(
+            &cs.shape,
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("WINDOW · MULTI-OUTPUT")
+        )),
+        "Audio Routing & Passthrough must not render redundant overline label"
+    );
+
+    let routing_modal_rect = routing_shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("missing Audio Routing & Passthrough modal_frame rect");
+
+    let routing_card_rects: Vec<egui::Rect> = routing_shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(16)
+                    && routing_modal_rect.contains(r.rect.center())
+                    && r.rect.width() > 350.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        routing_card_rects.len(),
+        2,
+        "expected 2 section_card_frame rects in Audio Routing & Passthrough"
+    );
+    assert!(
+        (routing_card_rects[0].width() - routing_card_rects[1].width()).abs() <= 0.5,
+        "routing cards have mismatched widths: {} vs {}",
+        routing_card_rects[0].width(),
+        routing_card_rects[1].width()
+    );
+    for (idx, r) in routing_card_rects.iter().enumerate() {
+        assert!(
+            routing_modal_rect.right() - r.right() >= 28.0,
+            "routing card #{idx} right edge too close to modal/scrollbar edge (gap={})",
+            routing_modal_rect.right() - r.right()
+        );
+    }
+}
