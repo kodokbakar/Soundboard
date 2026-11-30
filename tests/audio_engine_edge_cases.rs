@@ -246,8 +246,25 @@ impl AudioBackend for MockBackend {
         }
         let input = config
             .input_device
-            .clone()
+            .as_deref()
+            .and_then(|req| {
+                guard
+                    .input_devices
+                    .iter()
+                    .find(|d| d.as_str() == req)
+                    .cloned()
+            })
             .or_else(|| guard.input_devices.first().cloned());
+        if input.is_none() {
+            guard.passthrough_active = false;
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings: Vec::new(),
+                error: Some("no usable audio input device available".to_string()),
+            };
+        }
         guard.passthrough_active = true;
         PassthroughOpenResult {
             active: true,
@@ -897,4 +914,190 @@ fn multi_output_natural_completion_waits_for_all_players() {
         ev,
         AudioEvent::PlaybackStopped { slot_id } if slot_id == "s1"
     )));
+}
+
+#[test]
+fn hot_unplug_falls_back_and_replug_recovers_primary_and_extra_outputs() {
+    let (backend, controls) = MockBackend::new(vec!["Fallback", "USB Headset", "Virtual Cable"]);
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("USB Headset".to_string()),
+            extra_output_devices: vec!["Virtual Cable".to_string()],
+            ..Default::default()
+        },
+    );
+    let init_evs = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+    assert!(init_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::OutputDeviceChanged {
+            active: Some(act),
+            active_devices,
+            ..
+        } if act == "USB Headset"
+            && active_devices == &vec!["USB Headset".to_string(), "Virtual Cable".to_string()]
+    )));
+
+    // Hot-unplug primary "USB Headset": background poll should fall back to "Fallback".
+    {
+        let mut guard = controls.lock().unwrap();
+        guard.devices = vec!["Fallback".to_string(), "Virtual Cable".to_string()];
+    }
+    let unplug_evs = recv_until(&engine, |ev| {
+        matches!(
+            ev,
+            AudioEvent::OutputDeviceChanged {
+                active: Some(act),
+                ..
+            } if act == "Fallback"
+        )
+    });
+    assert!(unplug_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::OutputDeviceChanged {
+            active: Some(act),
+            active_devices,
+            ..
+        } if act == "Fallback"
+            && active_devices == &vec!["Fallback".to_string(), "Virtual Cable".to_string()]
+    )));
+
+    // Replug "USB Headset": background poll should recover requested primary + extra.
+    {
+        let mut guard = controls.lock().unwrap();
+        guard.devices = vec![
+            "Fallback".to_string(),
+            "USB Headset".to_string(),
+            "Virtual Cable".to_string(),
+        ];
+    }
+    let replug_evs = recv_until(&engine, |ev| {
+        matches!(
+            ev,
+            AudioEvent::OutputDeviceChanged {
+                active: Some(act),
+                ..
+            } if act == "USB Headset"
+        )
+    });
+    assert!(replug_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::OutputDeviceChanged {
+            active: Some(act),
+            active_devices,
+            ..
+        } if act == "USB Headset"
+            && active_devices == &vec!["USB Headset".to_string(), "Virtual Cable".to_string()]
+    )));
+}
+
+#[test]
+fn hot_unplug_and_replug_re_evaluates_active_passthrough() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    {
+        let mut guard = controls.lock().unwrap();
+        guard.input_devices = vec!["Default Mic".to_string(), "USB Mic".to_string()];
+    }
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("Speakers".to_string()),
+            passthrough: InputPassthroughConfig {
+                enabled: true,
+                input_device: Some("USB Mic".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let init_evs = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+    assert!(init_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::PassthroughStatusChanged {
+            active: true,
+            active_input_device: Some(in_dev),
+            ..
+        } if in_dev == "USB Mic"
+    )));
+
+    // Unplug USB Mic -> passthrough falls back to Default Mic.
+    {
+        let mut guard = controls.lock().unwrap();
+        guard.input_devices = vec!["Default Mic".to_string()];
+    }
+    let fallback_evs = recv_until(&engine, |ev| {
+        matches!(
+            ev,
+            AudioEvent::PassthroughStatusChanged {
+                active: true,
+                active_input_device: Some(in_dev),
+                ..
+            } if in_dev == "Default Mic"
+        )
+    });
+    assert!(fallback_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::PassthroughStatusChanged {
+            active: true,
+            active_input_device: Some(in_dev),
+            ..
+        } if in_dev == "Default Mic"
+    )));
+
+    // Replug USB Mic -> passthrough recovers USB Mic.
+    {
+        let mut guard = controls.lock().unwrap();
+        guard.input_devices = vec!["Default Mic".to_string(), "USB Mic".to_string()];
+    }
+    let recover_evs = recv_until(&engine, |ev| {
+        matches!(
+            ev,
+            AudioEvent::PassthroughStatusChanged {
+                active: true,
+                active_input_device: Some(in_dev),
+                ..
+            } if in_dev == "USB Mic"
+        )
+    });
+    assert!(recover_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::PassthroughStatusChanged {
+            active: true,
+            active_input_device: Some(in_dev),
+            ..
+        } if in_dev == "USB Mic"
+    )));
+}
+
+#[test]
+fn background_device_poll_ignores_transient_enumeration_errors() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("Speakers".to_string()),
+            ..Default::default()
+        },
+    );
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+
+    controls.lock().unwrap().fail_list_devices = true;
+    thread::sleep(Duration::from_millis(600));
+
+    let mut events = Vec::new();
+    while let Some(ev) = engine.try_recv_event() {
+        events.push(ev);
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, AudioEvent::PlaybackError { .. })),
+        "background polling must ignore transient enumeration errors, got: {events:?}"
+    );
 }

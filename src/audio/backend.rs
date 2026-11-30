@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -144,6 +145,27 @@ impl CpalRodioBackend {
             )
             .map_err(|err| err.to_string())
     }
+}
+
+pub(crate) fn open_audio_decoder(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
+    if !path.exists() {
+        return Err(format!("audio file '{}' does not exist", path.display()));
+    }
+    if !path.is_file() {
+        return Err(format!("audio path '{}' is not a file", path.display()));
+    }
+    let meta = std::fs::metadata(path)
+        .map_err(|err| format!("failed to inspect audio file '{}': {err}", path.display()))?;
+    if meta.len() == 0 {
+        return Err(format!(
+            "audio file '{}' is empty (0 bytes)",
+            path.display()
+        ));
+    }
+    let file = File::open(path)
+        .map_err(|err| format!("failed to open audio file '{}': {err}", path.display()))?;
+    Decoder::try_from(file)
+        .map_err(|err| format!("failed to decode audio file '{}': {err}", path.display()))
 }
 
 impl Default for CpalRodioBackend {
@@ -302,13 +324,17 @@ impl AudioBackend for CpalRodioBackend {
         }
 
         let vol = clamp_volume(volume);
-        let mut players = Vec::with_capacity(self.playback_sinks.len());
+        let mut players: Vec<Player> = Vec::with_capacity(self.playback_sinks.len());
         for (_, sink) in &self.playback_sinks {
-            let file = File::open(path)
-                .map_err(|err| format!("failed to open audio file '{}': {err}", path.display()))?;
-            let decoder = Decoder::try_from(file).map_err(|err| {
-                format!("failed to decode audio file '{}': {err}", path.display())
-            })?;
+            let decoder = match open_audio_decoder(path) {
+                Ok(decoder) => decoder,
+                Err(err) => {
+                    for player in players {
+                        player.stop();
+                    }
+                    return Err(err);
+                }
+            };
 
             let player = Player::connect_new(sink.mixer());
             player.set_volume(vol);
@@ -438,6 +464,18 @@ impl AudioBackend for CpalRodioBackend {
 
         let sample_format = supported_cfg.sample_format();
         let channels = supported_cfg.channels();
+        if channels == 0 {
+            self.passthrough_extra_sinks.clear();
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings,
+                error: Some(format!(
+                    "input device '{active_input_name}' reported 0 channels"
+                )),
+            };
+        }
         let sample_rate = supported_cfg.sample_rate();
         let mut stream_cfg: cpal::StreamConfig = supported_cfg.into();
         let requested_frames = config
@@ -633,5 +671,93 @@ impl AudioBackend for CpalRodioBackend {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::open_audio_decoder;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "soundboard-kb-backend-{prefix}-{}-{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temp backend test dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn minimal_pcm_wav_bytes() -> Vec<u8> {
+        let num_samples: u32 = 8;
+        let data_bytes: u32 = num_samples * 2;
+        let riff_size: u32 = 36 + data_bytes;
+        let mut buf = Vec::with_capacity((44 + data_bytes) as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+        buf.extend_from_slice(&44100u32.to_le_bytes());
+        buf.extend_from_slice(&(44100u32 * 2).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_bytes.to_le_bytes());
+        buf.resize(44 + data_bytes as usize, 0);
+        buf
+    }
+
+    #[test]
+    fn open_audio_decoder_rejects_missing_dir_empty_and_corrupt_and_accepts_valid_wav() {
+        let dir = TempDirGuard::new("decoder");
+
+        let missing = dir.path.join("missing.wav");
+        let err = open_audio_decoder(&missing)
+            .err()
+            .expect("missing file should fail");
+        assert!(err.contains("does not exist"), "unexpected err: {err}");
+
+        let err = open_audio_decoder(&dir.path)
+            .err()
+            .expect("directory should fail");
+        assert!(err.contains("not a file"), "unexpected err: {err}");
+
+        let empty = dir.path.join("empty.wav");
+        fs::write(&empty, b"").unwrap();
+        let err = open_audio_decoder(&empty)
+            .err()
+            .expect("0-byte file should fail");
+        assert!(err.contains("empty (0 bytes)"), "unexpected err: {err}");
+
+        let corrupt = dir.path.join("corrupt.wav");
+        fs::write(&corrupt, b"not an audio file at all").unwrap();
+        let err = open_audio_decoder(&corrupt)
+            .err()
+            .expect("corrupt file should fail");
+        assert!(err.contains("failed to decode"), "unexpected err: {err}");
+
+        let valid = dir.path.join("valid.wav");
+        fs::write(&valid, minimal_pcm_wav_bytes()).unwrap();
+        assert!(open_audio_decoder(&valid).is_ok());
     }
 }
