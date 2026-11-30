@@ -1,6 +1,7 @@
 use eframe::egui;
 
 use crate::model::ThemeMode;
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{
     self, M3Palette, SHAPE_MD, SHAPE_PILL, SHAPE_SM, TYPE_BODY_SM, TYPE_LABEL_LG, TYPE_LABEL_SM,
 };
@@ -63,9 +64,13 @@ impl SoundboardApp {
         } else {
             egui::Stroke::NONE
         };
-        if theme::pill_button(
+        if icons::icon_text_pill_button(
             ui,
-            egui::RichText::new("Silence").size(TYPE_LABEL_LG).strong(),
+            Some(Icon::VolumeX),
+            "Silence",
+            None,
+            TYPE_LABEL_LG,
+            true,
             palette.error_container,
             palette.on_error_container,
             silence_stroke,
@@ -81,9 +86,13 @@ impl SoundboardApp {
             .as_deref()
             .or(self.active_output_device.as_deref())
             .unwrap_or("System Default");
-        let out_btn = theme::pill_button(
+        let out_btn = icons::icon_text_pill_button(
             ui,
-            egui::RichText::new(format!("Out: {selected_label} ▾")).size(TYPE_LABEL_SM),
+            None,
+            &format!("Out: {selected_label}"),
+            Some(Icon::ChevronDown),
+            TYPE_LABEL_SM,
+            false,
             palette.surface_container_high,
             palette.on_surface,
             egui::Stroke::new(1.0, palette.outline_variant),
@@ -109,7 +118,19 @@ impl SoundboardApp {
                     }
                 }
                 ui.separator();
-                if ui.button("Refresh Devices").clicked() {
+                if icons::icon_text_pill_button(
+                    ui,
+                    Some(Icon::RefreshCw),
+                    "Refresh Devices",
+                    None,
+                    TYPE_LABEL_SM,
+                    false,
+                    palette.surface_container_high,
+                    palette.on_surface,
+                    egui::Stroke::new(1.0, palette.outline_variant),
+                )
+                .clicked()
+                {
                     refresh_clicked = true;
                     ui.close();
                 }
@@ -132,9 +153,13 @@ impl SoundboardApp {
         } else {
             egui::Stroke::NONE
         };
-        if theme::pill_button(
+        if icons::icon_text_pill_button(
             ui,
-            egui::RichText::new(routing_label).size(TYPE_LABEL_SM),
+            Some(Icon::SlidersHorizontal),
+            &routing_label,
+            None,
+            TYPE_LABEL_SM,
+            false,
             palette.secondary_container,
             palette.on_secondary_container,
             routing_stroke,
@@ -146,8 +171,9 @@ impl SoundboardApp {
 
         if self.config.audio.passthrough.enabled {
             let muted = self.config.audio.passthrough.muted;
-            let (mic_label, mic_fill, mic_fg, mic_stroke) = if muted {
+            let (mic_icon, mic_label, mic_fill, mic_fg, mic_stroke) = if muted {
                 (
+                    Icon::MicOff,
                     "Mic: Muted",
                     palette.error_container,
                     palette.on_error_container,
@@ -155,15 +181,20 @@ impl SoundboardApp {
                 )
             } else {
                 (
+                    Icon::Mic,
                     "Mic: Live",
                     palette.positive_container,
                     palette.on_positive_container,
                     egui::Stroke::NONE,
                 )
             };
-            if theme::pill_button(
+            if icons::icon_text_pill_button(
                 ui,
-                egui::RichText::new(mic_label).size(TYPE_LABEL_SM),
+                Some(mic_icon),
+                mic_label,
+                None,
+                TYPE_LABEL_SM,
+                false,
                 mic_fill,
                 mic_fg,
                 mic_stroke,
@@ -209,13 +240,21 @@ impl SoundboardApp {
             .inner_margin(egui::Margin::symmetric(10, 4));
 
         pill_frame.show(ui, |ui| {
-            ui.set_min_height(24.0);
+            ui.set_min_height(20.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                icons::paint_icon(
+                    ui.painter(),
+                    icon_rect,
+                    Icon::Search,
+                    palette.on_surface_variant,
+                );
                 let width = if self.search_query.is_empty() {
-                    126.0
+                    114.0
                 } else {
-                    104.0
+                    92.0
                 };
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search_query)
@@ -232,17 +271,16 @@ impl SoundboardApp {
                     self.focus_search_requested = false;
                 }
                 if !self.search_query.is_empty()
-                    && ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("×")
-                                    .size(TYPE_LABEL_SM)
-                                    .color(palette.on_surface_variant),
-                            )
-                            .fill(egui::Color32::TRANSPARENT)
-                            .stroke(egui::Stroke::NONE),
-                        )
-                        .clicked()
+                    && icons::icon_pill_button(
+                        ui,
+                        Icon::X,
+                        11.0,
+                        egui::vec2(18.0, 18.0),
+                        egui::Color32::TRANSPARENT,
+                        palette.on_surface_variant,
+                        egui::Stroke::NONE,
+                    )
+                    .clicked()
                 {
                     self.clear_search();
                 }
@@ -266,9 +304,13 @@ impl SoundboardApp {
                 egui::Stroke::new(1.0, palette.outline_variant),
             )
         };
-        let config_btn = theme::pill_button(
+        let config_btn = icons::icon_text_pill_button(
             ui,
-            egui::RichText::new("Config ▾").size(TYPE_LABEL_LG),
+            None,
+            "Config",
+            Some(Icon::ChevronDown),
+            TYPE_LABEL_LG,
+            false,
             fill,
             fg,
             stroke,
@@ -283,16 +325,18 @@ impl SoundboardApp {
     }
 
     fn render_theme_pill(&mut self, ui: &mut egui::Ui, palette: &M3Palette) {
-        let theme_label = match self.config.theme {
-            ThemeMode::System => "System ▾",
-            ThemeMode::Dark => "Dark ▾",
-            ThemeMode::Light => "Light ▾",
+        let (theme_icon, theme_label) = match self.config.theme {
+            ThemeMode::System => (Icon::Monitor, "System"),
+            ThemeMode::Dark => (Icon::Moon, "Dark"),
+            ThemeMode::Light => (Icon::Sun, "Light"),
         };
-        let theme_btn = theme::pill_button(
+        let theme_btn = icons::icon_text_pill_button(
             ui,
-            egui::RichText::new(theme_label)
-                .size(TYPE_LABEL_SM)
-                .strong(),
+            Some(theme_icon),
+            theme_label,
+            Some(Icon::ChevronDown),
+            TYPE_LABEL_SM,
+            true,
             palette.primary_container,
             palette.on_primary_container,
             egui::Stroke::NONE,
@@ -847,9 +891,13 @@ impl SoundboardApp {
             }
         }
 
-        if theme::pill_button(
+        if icons::icon_text_pill_button(
             ui,
-            egui::RichText::new("+ Page").size(TYPE_LABEL_SM).strong(),
+            Some(Icon::Plus),
+            "Page",
+            None,
+            TYPE_LABEL_SM,
+            true,
             palette.surface_container,
             palette.primary,
             egui::Stroke::new(1.0, palette.outline_variant),

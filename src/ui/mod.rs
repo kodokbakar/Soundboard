@@ -1,4 +1,5 @@
 mod controller;
+mod icons;
 mod input;
 mod theme;
 mod views;

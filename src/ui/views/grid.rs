@@ -4,6 +4,7 @@ use eframe::egui;
 
 use crate::model::resolve_page_grid;
 use crate::ui::SoundboardApp;
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{
     self, M3Palette, SHAPE_MD, SHAPE_PAD_IDLE, SHAPE_PILL, SHAPE_XL, TYPE_BODY_MD,
     TYPE_HEADLINE_SM, TYPE_LABEL_SM, TYPE_TITLE_LG,
@@ -92,8 +93,6 @@ impl SoundboardApp {
                 let cell_w = ((avail.x - gap * (cols_f - 1.0)) / cols_f).max(150.0);
                 let cell_h = ((avail.y - gap * (rows_f - 1.0)) / rows_f).max(110.0);
                 let pad_margin = 16.0_f32;
-                let inner_w = (cell_w - pad_margin * 2.0).max(80.0);
-                let inner_h = (cell_h - pad_margin * 2.0).max(60.0);
 
                 enum GridAction {
                     Play(String),
@@ -200,290 +199,360 @@ impl SoundboardApp {
                                         ),
                                     };
 
-                                    let subtitle_fg = card_fg.gamma_multiply(0.78);
-                                    let frame_resp = egui::Frame::new()
-                                        .fill(card_fill)
-                                        .stroke(card_stroke)
-                                        .corner_radius(egui::CornerRadius::same(corner_radius))
-                                        .inner_margin(egui::Margin::same(16))
-                                        .show(ui, |ui| {
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(inner_w, inner_h),
-                                                egui::Layout::top_down(egui::Align::LEFT),
-                                                |ui| {
-                                                    ui.set_min_size(egui::vec2(inner_w, inner_h));
-                                                    ui.set_max_size(egui::vec2(inner_w, inner_h));
-
-                                                    let footer_h = 26.0_f32;
-                                                    let top_h = (inner_h - footer_h - 6.0).max(28.0);
-
-                                                    let body_resp = ui
-                                                        .allocate_ui_with_layout(
-                                                            egui::vec2(inner_w, top_h),
-                                                            egui::Layout::top_down(
-                                                                egui::Align::LEFT,
-                                                            ),
-                                                            |ui| match slot {
-                                                                Some(s) => {
-                                                                    ui.label(
-                                                                        egui::RichText::new(
-                                                                            &s.label,
-                                                                        )
-                                                                        .size(TYPE_TITLE_LG)
-                                                                        .strong()
-                                                                        .color(card_fg),
-                                                                    );
-                                                                    ui.add_space(4.0);
-                                                                    let subtitle =
-                                                                        self.slot_subtitle(s);
-                                                                    ui.label(
-                                                                        egui::RichText::new(
-                                                                            subtitle,
-                                                                        )
-                                                                        .size(TYPE_LABEL_SM)
-                                                                        .color(subtitle_fg),
-                                                                    );
-                                                                }
-                                                                None => {
-                                                                    ui.label(
-                                                                        egui::RichText::new(
-                                                                            "+ Click or Drop Audio",
-                                                                        )
-                                                                        .size(TYPE_TITLE_LG)
-                                                                        .strong()
-                                                                        .color(card_fg),
-                                                                    );
-                                                                    ui.add_space(4.0);
-                                                                    ui.label(
-                                                                        egui::RichText::new(
-                                                                            format!(
-                                                                                "Slot {}",
-                                                                                cell_idx + 1
-                                                                            ),
-                                                                        )
-                                                                        .size(TYPE_LABEL_SM)
-                                                                        .color(subtitle_fg),
-                                                                    );
-                                                                }
-                                                            },
-                                                        )
-                                                        .response
-                                                        .interact(egui::Sense::click());
-
-                                                    if body_resp.clicked() {
-                                                        if let Some(s) = slot
-                                                            && s.audio_path.is_some()
-                                                        {
-                                                            action =
-                                                                Some(GridAction::Play(s.id.clone()));
-                                                        } else if let Some(path) =
-                                                            Self::pick_audio_file()
-                                                        {
-                                                            action = Some(
-                                                                GridAction::AssignPickedFile(
-                                                                    cell_idx, path,
-                                                                ),
-                                                            );
-                                                        }
-                                                    }
-
-                                                    body_resp.context_menu(|ui| {
-                                                        if ui.button("Edit Slot").clicked() {
-                                                            action = Some(GridAction::OpenEditor(
-                                                                cell_idx,
-                                                            ));
-                                                            ui.close();
-                                                        }
-                                                        if ui.button("Pick Audio File...").clicked()
-                                                        {
-                                                            if let Some(path) =
-                                                                Self::pick_audio_file()
-                                                            {
-                                                                action = Some(
-                                                                    GridAction::AssignPickedFile(
-                                                                        cell_idx, path,
-                                                                    ),
-                                                                );
-                                                            }
-                                                            ui.close();
-                                                        }
-                                                        if slot.is_some() {
-                                                            if ui.button("Toggle Loop").clicked() {
-                                                                action =
-                                                                    Some(GridAction::ToggleLoop(
-                                                                        cell_idx,
-                                                                    ));
-                                                                ui.close();
-                                                            }
-                                                            if ui.button("Clear Slot").clicked() {
-                                                                action =
-                                                                    Some(GridAction::ClearSlot(
-                                                                        cell_idx,
-                                                                    ));
-                                                                ui.close();
-                                                            }
-                                                        }
-                                                    });
-
-                                                    if let Some(s) = slot {
-                                                        ui.with_layout(
-                                                            egui::Layout::bottom_up(
-                                                                egui::Align::LEFT,
-                                                            ),
-                                                            |ui| {
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut().item_spacing.x =
-                                                                        6.0;
-                                                                    if is_paused {
-                                                                        theme::pill_chip(
-                                                                            ui,
-                                                                            "PAUSED",
-                                                                            palette.tertiary,
-                                                                            palette.on_tertiary,
-                                                                        );
-                                                                    } else if is_playing {
-                                                                        theme::pill_chip(
-                                                                            ui,
-                                                                            "PLAYING",
-                                                                            palette.primary,
-                                                                            palette.on_primary,
-                                                                        );
-                                                                    }
-                                                                    match &s.audio_path {
-                                                                        Some(p) if !p.exists() => {
-                                                                            theme::pill_chip(
-                                                                                ui,
-                                                                                "MISSING",
-                                                                                palette.error,
-                                                                                palette.on_error,
-                                                                            );
-                                                                            if pad_action_btn(
-                                                                                ui,
-                                                                                "RELINK",
-                                                                                palette.surface_container_lowest,
-                                                                                palette.on_surface,
-                                                                            )
-                                                                            .clicked()
-                                                                                && let Some(path) =
-                                                                                    Self::pick_audio_file()
-                                                                            {
-                                                                                action = Some(
-                                                                                    GridAction::RelinkSlot(
-                                                                                        s.id.clone(),
-                                                                                        path,
-                                                                                    ),
-                                                                                );
-                                                                            }
-                                                                        }
-                                                                        None => {
-                                                                            theme::pill_chip(
-                                                                                ui,
-                                                                                "NO FILE",
-                                                                                palette.warning_container,
-                                                                                palette.on_warning_container,
-                                                                            );
-                                                                        }
-                                                                        Some(_) => {}
-                                                                    }
-                                                                    if s.looped {
-                                                                        theme::pill_chip(
-                                                                            ui, "LOOP", chip_bg,
-                                                                            card_fg,
-                                                                        );
-                                                                    }
-                                                                    if s.stop_others_on_play {
-                                                                        theme::pill_chip(
-                                                                            ui,
-                                                                            "STOP OTHERS",
-                                                                            chip_bg,
-                                                                            card_fg,
-                                                                        );
-                                                                    }
-                                                                    if let Some(hk) = &s.hotkey {
-                                                                        theme::pill_chip(
-                                                                            ui,
-                                                                            &format!(
-                                                                                "G: {}",
-                                                                                hk.shortcut
-                                                                            ),
-                                                                            chip_bg,
-                                                                            card_fg,
-                                                                        );
-                                                                    }
-                                                                    if let Some(lhk) =
-                                                                        &s.local_hotkey
-                                                                    {
-                                                                        theme::pill_chip(
-                                                                            ui,
-                                                                            &format!(
-                                                                                "L: {}",
-                                                                                lhk.shortcut
-                                                                            ),
-                                                                            chip_bg,
-                                                                            card_fg,
-                                                                        );
-                                                                    }
-
-                                                                    if is_playing {
-                                                                        ui.with_layout(
-                                                                            egui::Layout::right_to_left(
-                                                                                egui::Align::Center,
-                                                                            ),
-                                                                            |ui| {
-                                                                                if pad_action_btn(
-                                                                                    ui,
-                                                                                    "⏹",
-                                                                                    palette.error_container,
-                                                                                    palette.on_error_container,
-                                                                                )
-                                                                                .clicked()
-                                                                                {
-                                                                                    action = Some(GridAction::Stop(
-                                                                                        s.id.clone(),
-                                                                                    ));
-                                                                                }
-                                                                                let icon =
-                                                                                    if is_paused {
-                                                                                        "▶"
-                                                                                    } else {
-                                                                                        "⏸"
-                                                                                    };
-                                                                                if pad_action_btn(
-                                                                                    ui,
-                                                                                    icon,
-                                                                                    palette.surface_container_lowest,
-                                                                                    palette.on_surface,
-                                                                                )
-                                                                                .clicked()
-                                                                                {
-                                                                                    action = Some(GridAction::TogglePause(
-                                                                                        s.id.clone(),
-                                                                                    ));
-                                                                                }
-                                                                            },
-                                                                        );
-                                                                    }
-                                                                });
-                                                            },
-                                                        );
-                                                    }
-                                                },
-                                            );
-                                        });
-
-                                    let card_rect = frame_resp.response.rect;
+                                    let (card_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(cell_w, cell_h),
+                                        egui::Sense::hover(),
+                                    );
                                     cell_rects.push((cell_idx, card_rect));
 
-                                    if slot.is_none() {
-                                        theme::draw_dashed_rounded_rect(
-                                            ui.painter(),
+                                    // Register full-card click target BEFORE child buttons so child buttons win hit-testing.
+                                    let card_resp = ui.interact(
+                                        card_rect,
+                                        ui.make_persistent_id(("pad_card", page_idx, cell_idx)),
+                                        egui::Sense::click(),
+                                    );
+
+                                    if ui.is_rect_visible(card_rect) {
+                                        let effective_fill = if card_resp.hovered() {
+                                            card_fill.gamma_multiply(1.05)
+                                        } else {
+                                            card_fill
+                                        };
+                                        ui.painter().rect(
                                             card_rect,
-                                            f32::from(corner_radius),
-                                            egui::Stroke::new(1.0, palette.outline_variant),
-                                            6.0,
-                                            4.0,
+                                            corner_radius,
+                                            effective_fill,
+                                            card_stroke,
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        if slot.is_none() {
+                                            theme::draw_dashed_rounded_rect(
+                                                ui.painter(),
+                                                card_rect,
+                                                f32::from(corner_radius),
+                                                egui::Stroke::new(1.0, palette.outline_variant),
+                                                6.0,
+                                                4.0,
+                                            );
+                                        }
+                                    }
+
+                                    let inner_rect = card_rect.shrink(pad_margin);
+                                    let inner_w = inner_rect.width().max(60.0);
+                                    let inner_h = inner_rect.height().max(50.0);
+                                    let subtitle_fg = card_fg.gamma_multiply(0.78);
+                                    let mut child_clicked = false;
+
+                                    if let Some(s) = slot {
+                                        let edit_btn_size = egui::vec2(28.0, 24.0);
+                                        let text_max_w = (inner_w - edit_btn_size.x - 8.0).max(40.0);
+                                        let footer_h = (inner_h * 0.45).clamp(24.0, 46.0);
+                                        let top_rect = egui::Rect::from_min_max(
+                                            inner_rect.min,
+                                            egui::pos2(
+                                                inner_rect.left() + text_max_w,
+                                                (inner_rect.bottom() - footer_h - 4.0)
+                                                    .max(inner_rect.top() + 28.0),
+                                            ),
+                                        );
+
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new().max_rect(top_rect),
+                                            |ui| {
+                                                ui.set_clip_rect(
+                                                    top_rect.intersect(ui.clip_rect()),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(&s.label)
+                                                        .size(TYPE_TITLE_LG)
+                                                        .strong()
+                                                        .color(card_fg),
+                                                );
+                                                ui.add_space(4.0);
+                                                let subtitle = self.slot_subtitle(s);
+                                                ui.label(
+                                                    egui::RichText::new(subtitle)
+                                                        .size(TYPE_LABEL_SM)
+                                                        .color(subtitle_fg),
+                                                );
+                                            },
+                                        );
+
+                                        let edit_rect = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                inner_rect.right() - edit_btn_size.x,
+                                                inner_rect.top(),
+                                            ),
+                                            edit_btn_size,
+                                        );
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new().max_rect(edit_rect),
+                                            |ui| {
+                                                let edit_resp = icons::icon_pill_button(
+                                                    ui,
+                                                    Icon::Pencil,
+                                                    13.0,
+                                                    edit_btn_size,
+                                                    chip_bg,
+                                                    card_fg,
+                                                    egui::Stroke::NONE,
+                                                )
+                                                .on_hover_text("Edit Slot");
+                                                if edit_resp.clicked() {
+                                                    child_clicked = true;
+                                                    action = Some(GridAction::OpenEditor(cell_idx));
+                                                }
+                                            },
+                                        );
+
+                                        let controls_w = if is_playing { 64.0 } else { 0.0 };
+                                        let chips_max_w = if is_playing {
+                                            (inner_w - controls_w - 8.0).max(40.0)
+                                        } else {
+                                            inner_w
+                                        };
+                                        let chips_rect = egui::Rect::from_min_max(
+                                            egui::pos2(
+                                                inner_rect.left(),
+                                                inner_rect.bottom() - footer_h,
+                                            ),
+                                            egui::pos2(
+                                                inner_rect.left() + chips_max_w,
+                                                inner_rect.bottom(),
+                                            ),
+                                        );
+
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new().max_rect(chips_rect),
+                                            |ui| {
+                                                ui.set_clip_rect(
+                                                    chips_rect.intersect(ui.clip_rect()),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::bottom_up(egui::Align::LEFT),
+                                                    |ui| {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing =
+                                                                egui::vec2(5.0, 4.0);
+                                                            if is_paused {
+                                                                theme::pill_chip(
+                                                                    ui,
+                                                                    "PAUSED",
+                                                                    palette.tertiary,
+                                                                    palette.on_tertiary,
+                                                                );
+                                                            } else if is_playing {
+                                                                theme::pill_chip(
+                                                                    ui,
+                                                                    "PLAYING",
+                                                                    palette.primary,
+                                                                    palette.on_primary,
+                                                                );
+                                                            }
+                                                            match &s.audio_path {
+                                                                Some(p) if !p.exists() => {
+                                                                    theme::pill_chip(
+                                                                        ui,
+                                                                        "MISSING",
+                                                                        palette.error,
+                                                                        palette.on_error,
+                                                                    );
+                                                                    if pad_action_btn(
+                                                                        ui,
+                                                                        "RELINK",
+                                                                        palette
+                                                                            .surface_container_lowest,
+                                                                        palette.on_surface,
+                                                                    )
+                                                                    .clicked()
+                                                                    {
+                                                                        child_clicked = true;
+                                                                        if let Some(path) =
+                                                                            Self::pick_audio_file()
+                                                                        {
+                                                                            action = Some(
+                                                                                GridAction::RelinkSlot(
+                                                                                    s.id.clone(),
+                                                                                    path,
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                }
+                                                                None => {
+                                                                    theme::pill_chip(
+                                                                        ui,
+                                                                        "NO FILE",
+                                                                        palette.warning_container,
+                                                                        palette
+                                                                            .on_warning_container,
+                                                                    );
+                                                                }
+                                                                Some(_) => {}
+                                                            }
+                                                            if s.looped {
+                                                                theme::pill_chip(
+                                                                    ui, "LOOP", chip_bg, card_fg,
+                                                                );
+                                                            }
+                                                            if s.stop_others_on_play {
+                                                                theme::pill_chip(
+                                                                    ui,
+                                                                    "STOP OTHERS",
+                                                                    chip_bg,
+                                                                    card_fg,
+                                                                );
+                                                            }
+                                                            if let Some(hk) = &s.hotkey {
+                                                                theme::pill_chip(
+                                                                    ui,
+                                                                    &format!(
+                                                                        "G: {}",
+                                                                        hk.shortcut
+                                                                    ),
+                                                                    chip_bg,
+                                                                    card_fg,
+                                                                );
+                                                            }
+                                                            if let Some(lhk) = &s.local_hotkey {
+                                                                theme::pill_chip(
+                                                                    ui,
+                                                                    &format!(
+                                                                        "L: {}",
+                                                                        lhk.shortcut
+                                                                    ),
+                                                                    chip_bg,
+                                                                    card_fg,
+                                                                );
+                                                            }
+                                                        });
+                                                    },
+                                                );
+                                            },
+                                        );
+
+                                        if is_playing {
+                                            let controls_rect = egui::Rect::from_min_size(
+                                                egui::pos2(
+                                                    inner_rect.right() - controls_w,
+                                                    inner_rect.bottom() - 24.0,
+                                                ),
+                                                egui::vec2(controls_w, 24.0),
+                                            );
+                                            ui.scope_builder(
+                                                egui::UiBuilder::new().max_rect(controls_rect),
+                                                |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                                        let pause_icon = if is_paused {
+                                                            Icon::Play
+                                                        } else {
+                                                            Icon::Pause
+                                                        };
+                                                        let pause_tip = if is_paused {
+                                                            "Resume"
+                                                        } else {
+                                                            "Pause"
+                                                        };
+                                                        if icons::icon_pill_button(
+                                                            ui,
+                                                            pause_icon,
+                                                            13.0,
+                                                            egui::vec2(30.0, 24.0),
+                                                            palette.surface_container_lowest,
+                                                            palette.on_surface,
+                                                            egui::Stroke::NONE,
+                                                        )
+                                                        .on_hover_text(pause_tip)
+                                                        .clicked()
+                                                        {
+                                                            child_clicked = true;
+                                                            action = Some(GridAction::TogglePause(
+                                                                s.id.clone(),
+                                                            ));
+                                                        }
+                                                        if icons::icon_pill_button(
+                                                            ui,
+                                                            Icon::Square,
+                                                            12.0,
+                                                            egui::vec2(30.0, 24.0),
+                                                            palette.error_container,
+                                                            palette.on_error_container,
+                                                            egui::Stroke::NONE,
+                                                        )
+                                                        .on_hover_text("Stop")
+                                                        .clicked()
+                                                        {
+                                                            child_clicked = true;
+                                                            action =
+                                                                Some(GridAction::Stop(s.id.clone()));
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        }
+                                    } else {
+                                        ui.scope_builder(
+                                            egui::UiBuilder::new().max_rect(inner_rect),
+                                            |ui| {
+                                                ui.set_clip_rect(
+                                                    inner_rect.intersect(ui.clip_rect()),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new("+ Click or Drop Audio")
+                                                        .size(TYPE_TITLE_LG)
+                                                        .strong()
+                                                        .color(card_fg),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "Slot {}",
+                                                        cell_idx + 1
+                                                    ))
+                                                    .size(TYPE_LABEL_SM)
+                                                    .color(subtitle_fg),
+                                                );
+                                            },
                                         );
                                     }
+
+                                    if card_resp.clicked() && !child_clicked {
+                                        if let Some(s) = slot
+                                            && s.audio_path.is_some()
+                                        {
+                                            action = Some(GridAction::Play(s.id.clone()));
+                                        } else if let Some(path) = Self::pick_audio_file() {
+                                            action = Some(GridAction::AssignPickedFile(
+                                                cell_idx, path,
+                                            ));
+                                        }
+                                    }
+
+                                    card_resp.context_menu(|ui| {
+                                        if ui.button("Edit Slot").clicked() {
+                                            action = Some(GridAction::OpenEditor(cell_idx));
+                                            ui.close();
+                                        }
+                                        if ui.button("Pick Audio File...").clicked() {
+                                            if let Some(path) = Self::pick_audio_file() {
+                                                action = Some(GridAction::AssignPickedFile(
+                                                    cell_idx, path,
+                                                ));
+                                            }
+                                            ui.close();
+                                        }
+                                        if slot.is_some() {
+                                            if ui.button("Toggle Loop").clicked() {
+                                                action = Some(GridAction::ToggleLoop(cell_idx));
+                                                ui.close();
+                                            }
+                                            if ui.button("Clear Slot").clicked() {
+                                                action = Some(GridAction::ClearSlot(cell_idx));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
 
                                     if is_hovering_files
                                         && pointer_pos.is_some_and(|p| card_rect.contains(p))

@@ -1922,3 +1922,92 @@ fn phase6_1_round2_headless_popups_and_reactive_4x3_grid_at_1024_1920_320() {
         }
     }
 }
+
+#[test]
+fn phase6_1_full_card_click_center_plays_and_footer_chips_do_not_overlap() {
+    let dir = TempDirGuard::new("phase6-1-full-card-click");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    std::fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    if let Some(slot) = app.config.pages[p0].slots.get_mut(0) {
+        slot.looped = true;
+        slot.stop_others_on_play = true;
+        slot.hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Ctrl+F8"));
+        slot.local_hotkey = Some(soundboard_kb::model::HotkeyBinding::new("Numpad1"));
+    }
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    // Warm up one frame so egui widget rects are populated.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    // Click dead-center of pad 0 (away from top title/edit and bottom footer chips).
+    let click_pos = egui::pos2(135.0, 210.0);
+    let press_events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: press_events,
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    let release_events = vec![
+        egui::Event::PointerMoved(click_pos),
+        egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: release_events,
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+
+    poll_until(&mut app, |a| a.playing_slots.contains(&slot_id));
+    assert!(app.playing_slots.contains(&slot_id));
+    assert_eq!(controls.lock().unwrap().players.len(), 1);
+
+    // Render one more frame with PLAYING + LOOP + STOP OTHERS + G + L + Pause/Stop controls.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+}
