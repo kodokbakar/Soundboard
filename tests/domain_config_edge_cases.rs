@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+﻿use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -513,4 +513,14 @@ fn phase6_1_theme_mode_legacy_json_defaults_to_system_and_round_trips() {
         let loaded = load_from_path(&path).expect("load themed config");
         assert_eq!(loaded.theme, mode);
     }
+}
+
+#[test]
+fn phase6_1_invalid_theme_string_returns_parse_error() {
+    let dir = TempDirGuard::new("phase6-1-invalid-theme");
+    let path = dir.path.join("invalid-theme.json");
+    fs::write(&path, r#"{"schema_version": 1, "theme": "neon"}"#).expect("write invalid theme");
+
+    let err = load_from_path(&path).expect_err("invalid theme string must fail parsing");
+    assert!(matches!(err, ConfigError::Parse { .. }));
 }

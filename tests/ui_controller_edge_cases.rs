@@ -1,4 +1,4 @@
-use std::fs;
+﻿use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1823,4 +1823,59 @@ fn phase6_1_set_theme_mode_persists_and_renders_headlessly_including_compact_vie
         app.render_ui(ui);
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn phase6_1_headless_rendering_states_and_viewports_320x240_and_1920x1080() {
+    let dir = TempDirGuard::new("phase6-1-states-viewports");
+    let cfg_path = dir.path.join("config.json");
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, None);
+    let p0 = app.add_page(Some("Stage"));
+
+    // Populate slots covering idle, playing, paused, missing, and custom-colored states.
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("idle.wav"));
+    app.assign_audio_file_to_cell(p0, 1, PathBuf::from("playing.wav"));
+    app.assign_audio_file_to_cell(p0, 2, PathBuf::from("paused.wav"));
+    app.assign_audio_file_to_cell(p0, 3, PathBuf::from("missing.wav"));
+
+    let playing_id = app.config.pages[p0].slots[1].id.clone();
+    let paused_id = app.config.pages[p0].slots[2].id.clone();
+    let missing_id = app.config.pages[p0].slots[3].id.clone();
+    app.config.pages[p0].slots[0].color = Some([0x2E, 0x49, 0x61, 0xFF]);
+
+    app.playing_slots.insert(playing_id);
+    app.playing_slots.insert(paused_id.clone());
+    app.paused_slots.insert(paused_id);
+    app.missing_audio_slots
+        .push(soundboard_kb::config::MissingAudioSlot {
+            page_index: p0,
+            page_name: "Stage".to_string(),
+            slot_index: 3,
+            slot_id: missing_id,
+            slot_label: "missing".to_string(),
+            original_path: PathBuf::from("missing.wav"),
+        });
+
+    for mode in [
+        soundboard_kb::model::ThemeMode::System,
+        soundboard_kb::model::ThemeMode::Dark,
+        soundboard_kb::model::ThemeMode::Light,
+    ] {
+        app.set_theme_mode(mode);
+        for (w, h) in [(320.0, 240.0), (1920.0, 1080.0)] {
+            let ctx = egui::Context::default();
+            egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.render_ui(ui);
+            });
+            output.textures_delta.clear();
+        }
+    }
 }
