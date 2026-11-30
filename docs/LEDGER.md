@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phase 0–6 (`v0.1`–`v0.8` Beta) are `DONE` on `main`. Next up: **Phase 6.1 — Material 3 Expressive UI Redesign** (design spec saved in `Soundboard-App.figcraft`, plan recorded in `ROADMAP.md`), followed by Phase 7 (`v1.0.0`).
+- **Current Objective**: Phases 0–7 (`v1.0.0` Release) are `DONE` on `main`. All release hardening, Material 3 Expressive UI (`DESIGN.md`), user/QA documentation (`README.md`, `docs/QA_MATRIX.md`), and optimized release build (`cargo build --release`) are verified and merged.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -25,7 +25,7 @@
 | `phase-6` | Phase 6 — Portability, UX Polish & Extensibility (v0.8 — Beta) | `integrator` | `main` (merged `feat/phase6-portability-ux`) | `DONE` | Merged `4fa8be9` → `6a7540a`; `tester` PASS (93 tests), `reviewer` APPROVE; `fmt`/`clippy -D warnings`/`test`/`build` pass on `main` |
 | `phase-6.1-roadmap` | Document explicit Phase 6.1 Material 3 Expressive UI Redesign spec (Variant A top bar, Teal palette, Dark/Light/System) in `ROADMAP.md` | `integrator` | `main` (merged `docs/phase6-1-roadmap`) | `DONE` | Merged `b21e9e4` → `c1e9f87`; `ROADMAP.md` updated on `main`; FigCraft spec saved (`Soundboard-App.figcraft`) |
 | `phase-6.1` | Phase 6.1 — Material 3 Expressive UI Redesign (Variant A) | `integrator` | `main` (merged `feat/phase6-1-m3e-redesign`) | `DONE` | Merged `5b54219` → `c592ced`; `tester` PASS (110 tests), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test` pass on `main`; comprehensive `DESIGN.md` in tree |
-| `phase-7` | Phase 7 — Stability Hardening & `v1.0.0` Release | `developer` / `tester` / `reviewer` | `integrate/phase-7` (`../soundboard-KB-wt/integrate-phase-7` combining `feat/phase7-hardening` + `docs/phase7-release`) | `WIP` | Verified on `integrate/phase-7` (`2d2818c`): hot-unplug/replug recovery, corrupt/0-byte/directory audio guards, non-panicking `AudioEngine::try_spawn`, `Cargo.toml` `1.0.0`, `README.md`, `docs/QA_MATRIX.md`, `ROADMAP.md`; `tester` PASS (116 tests + `cargo build --release`), `reviewer` APPROVE; awaiting human merge approval |
+| `phase-7` | Phase 7 — Stability Hardening & `v1.0.0` Release | `integrator` | `main` (merged `integrate/phase-7`) | `DONE` | Merged `2d2818c` → `e4033fa`; `tester` PASS (116 tests + `cargo build --release`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` pass on `main`; `v1.0.0` ready |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
