@@ -37,8 +37,14 @@ impl SoundboardApp {
         config_warning: Option<String>,
     ) -> Self {
         install_windows_numpad_hook();
-        let audio = Some(AudioEngine::spawn(config.audio.clone()));
+        let (audio, startup_audio_error) = match AudioEngine::try_spawn(config.audio.clone()) {
+            Ok(engine) => (Some(engine), None),
+            Err(err) => (None, Some(err)),
+        };
         let mut app = Self::with_parts(config, config_path, config_warning, audio);
+        if startup_audio_error.is_some() {
+            app.audio_error = startup_audio_error;
+        }
         match OsHotkeyBackend::new() {
             Ok(backend) => app.set_hotkey_backend(Box::new(backend)),
             Err(err) => app.hotkey_warnings.push(err),
@@ -389,6 +395,17 @@ impl SoundboardApp {
     }
 
     pub fn assign_audio_file_to_cell(&mut self, page_idx: usize, cell_idx: u16, path: PathBuf) {
+        if path.as_os_str().is_empty() {
+            self.audio_error = Some("Cannot assign an empty audio path.".to_string());
+            return;
+        }
+        if path.is_dir() {
+            self.audio_error = Some(format!(
+                "Cannot assign folder '{}' as an audio file.",
+                path.display()
+            ));
+            return;
+        }
         let Some(page) = self.config.pages.get(page_idx) else {
             return;
         };
@@ -508,6 +525,14 @@ impl SoundboardApp {
                 Some(PathBuf::from(trimmed))
             }
         };
+        if let Some(ref p) = audio_path
+            && p.is_dir()
+        {
+            let msg = format!("Audio path '{}' is a folder, not a file.", p.display());
+            editor.error = Some(msg.clone());
+            self.slot_editor = Some(editor);
+            return Err(msg);
+        }
 
         let hotkey = {
             let trimmed = editor.hotkey_text.trim();
@@ -685,6 +710,14 @@ impl SoundboardApp {
             self.audio_error = Some(format!("Slot '{}' has no audio file assigned.", slot.label));
             return;
         };
+        if path.is_dir() {
+            self.audio_error = Some(format!(
+                "Slot '{}' points to a folder, not an audio file: '{}'.",
+                slot.label,
+                path.display()
+            ));
+            return;
+        }
 
         if slot.stop_others_on_play {
             self.silence_all();
@@ -1106,6 +1139,27 @@ impl SoundboardApp {
     }
 
     pub fn relink_slot_audio(&mut self, slot_id: &str, new_path: PathBuf) -> Result<(), String> {
+        if new_path.as_os_str().is_empty() {
+            let msg = "Relink path cannot be empty.".to_string();
+            self.audio_error = Some(msg.clone());
+            return Err(msg);
+        }
+        if new_path.is_dir() {
+            let msg = format!(
+                "Cannot relink slot to folder '{}'; select an audio file.",
+                new_path.display()
+            );
+            self.audio_error = Some(msg.clone());
+            return Err(msg);
+        }
+        if !new_path.is_file() {
+            let msg = format!(
+                "Relink target '{}' does not exist or is not a file.",
+                new_path.display()
+            );
+            self.audio_error = Some(msg.clone());
+            return Err(msg);
+        }
         let mut found = false;
         for page in &mut self.config.pages {
             if let Some(slot) = page.slots.iter_mut().find(|s| s.id == slot_id) {

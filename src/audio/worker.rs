@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::model::{AudioRoutingConfig, InputPassthroughConfig, clamp_volume};
 
@@ -11,6 +11,7 @@ use super::protocol::{
 };
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 struct ActiveSlot<P: AudioPlayer> {
     players: Vec<P>,
@@ -25,6 +26,11 @@ struct AudioWorkerState<B: AudioBackend> {
     last_output_request: OutputConfigRequest,
     last_passthrough_config: InputPassthroughConfig,
     passthrough_active: bool,
+    active_passthrough_input: Option<String>,
+    active_passthrough_outputs: Vec<String>,
+    known_output_devices: Option<Vec<String>>,
+    known_input_devices: Option<Vec<String>>,
+    last_device_poll: Instant,
     slots: HashMap<String, ActiveSlot<B::Player>>,
 }
 
@@ -42,6 +48,11 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             },
             last_passthrough_config: initial_audio.passthrough.clone(),
             passthrough_active: false,
+            active_passthrough_input: None,
+            active_passthrough_outputs: Vec::new(),
+            known_output_devices: None,
+            known_input_devices: None,
+            last_device_poll: Instant::now(),
             slots: HashMap::new(),
         }
     }
@@ -67,7 +78,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                 initial_audio.passthrough.volume,
             );
         }
-        self.refresh_devices(event_tx);
+        self.refresh_devices(event_tx, false);
     }
 
     fn stop_all_slots(&mut self, event_tx: &Sender<AudioEvent>) {
@@ -122,6 +133,8 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         self.last_passthrough_config = config.clone();
         let result = self.backend.configure_passthrough(&config);
         self.passthrough_active = result.active;
+        self.active_passthrough_input = result.active_input_device.clone();
+        self.active_passthrough_outputs = result.active_output_devices.clone();
 
         let _ = event_tx.send(AudioEvent::PassthroughStatusChanged {
             active: result.active,
@@ -132,22 +145,147 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         });
     }
 
-    fn refresh_devices(&self, event_tx: &Sender<AudioEvent>) {
+    fn reconcile_device_changes(
+        &mut self,
+        changed_outputs: Option<&[String]>,
+        changed_inputs: Option<&[String]>,
+        event_tx: &Sender<AudioEvent>,
+    ) {
+        let mut outputs_reconfigured = false;
+
+        if let Some(outs) = changed_outputs {
+            let active_missing = self
+                .active_devices
+                .iter()
+                .any(|d| !outs.iter().any(|o| o == d));
+            let no_active_but_available = self.active_device.is_none() && !outs.is_empty();
+            let requested_primary_recovered = self
+                .last_output_request
+                .primary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|req| {
+                    outs.iter().any(|o| o == req) && self.active_device.as_deref() != Some(req)
+                });
+            let requested_extra_recovered = self
+                .last_output_request
+                .extras
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .any(|req| {
+                    outs.iter().any(|o| o == req) && !self.active_devices.iter().any(|a| a == req)
+                });
+
+            if active_missing
+                || no_active_but_available
+                || requested_primary_recovered
+                || requested_extra_recovered
+            {
+                self.configure_outputs(self.last_output_request.clone(), event_tx);
+                outputs_reconfigured = true;
+            }
+        }
+
+        if self.last_passthrough_config.enabled && !outputs_reconfigured {
+            let input_needs_reconfig = changed_inputs.is_some_and(|ins| {
+                (!self.passthrough_active && !ins.is_empty())
+                    || self
+                        .active_passthrough_input
+                        .as_ref()
+                        .is_some_and(|active_in| !ins.iter().any(|d| d == active_in))
+                    || self
+                        .last_passthrough_config
+                        .input_device
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_some_and(|req_in| {
+                            ins.iter().any(|d| d == req_in)
+                                && self.active_passthrough_input.as_deref() != Some(req_in)
+                        })
+            });
+
+            let explicit_outputs_need_reconfig = changed_outputs.is_some_and(|outs| {
+                !self.last_passthrough_config.output_devices.is_empty()
+                    && (self
+                        .active_passthrough_outputs
+                        .iter()
+                        .any(|active_out| !outs.iter().any(|o| o == active_out))
+                        || self
+                            .last_passthrough_config
+                            .output_devices
+                            .iter()
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .any(|req_out| {
+                                outs.iter().any(|o| o == req_out)
+                                    && !self.active_passthrough_outputs.iter().any(|a| a == req_out)
+                            })
+                        || (!self.passthrough_active && !outs.is_empty()))
+            });
+
+            if input_needs_reconfig || explicit_outputs_need_reconfig {
+                self.configure_passthrough(self.last_passthrough_config.clone(), event_tx);
+            }
+        }
+    }
+
+    fn refresh_devices(&mut self, event_tx: &Sender<AudioEvent>, reconcile: bool) {
         let mut errors = Vec::new();
-        let devices = match self.backend.list_output_devices() {
-            Ok(d) => d,
+        let outs_res = self.backend.list_output_devices();
+        let ins_res = self.backend.list_input_devices();
+
+        let changed_outputs = if reconcile {
+            outs_res
+                .as_ref()
+                .ok()
+                .filter(|outs| self.known_output_devices.as_ref() != Some(*outs))
+                .cloned()
+        } else {
+            None
+        };
+        let changed_inputs = if reconcile {
+            ins_res
+                .as_ref()
+                .ok()
+                .filter(|ins| self.known_input_devices.as_ref() != Some(*ins))
+                .cloned()
+        } else {
+            None
+        };
+
+        if reconcile && (changed_outputs.is_some() || changed_inputs.is_some()) {
+            self.reconcile_device_changes(
+                changed_outputs.as_deref(),
+                changed_inputs.as_deref(),
+                event_tx,
+            );
+        }
+
+        let devices = match outs_res {
+            Ok(d) => {
+                self.known_output_devices = Some(d.clone());
+                d
+            }
             Err(err) => {
                 errors.push(err);
                 Vec::new()
             }
         };
-        let input_devices = match self.backend.list_input_devices() {
-            Ok(d) => d,
+        let input_devices = match ins_res {
+            Ok(d) => {
+                self.known_input_devices = Some(d.clone());
+                d
+            }
             Err(err) => {
                 errors.push(err);
                 Vec::new()
             }
         };
+        self.last_device_poll = Instant::now();
+
         for message in errors {
             let _ = event_tx.send(AudioEvent::PlaybackError {
                 slot_id: None,
@@ -157,6 +295,46 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         let _ = event_tx.send(AudioEvent::DevicesUpdated {
             devices,
             input_devices,
+            active_device: self.active_device.clone(),
+            active_devices: self.active_devices.clone(),
+        });
+    }
+
+    fn poll_device_changes(&mut self, event_tx: &Sender<AudioEvent>) {
+        let outs_res = self.backend.list_output_devices();
+        let ins_res = self.backend.list_input_devices();
+
+        let changed_outputs = outs_res
+            .as_ref()
+            .ok()
+            .filter(|outs| self.known_output_devices.as_ref() != Some(*outs))
+            .cloned();
+        let changed_inputs = ins_res
+            .as_ref()
+            .ok()
+            .filter(|ins| self.known_input_devices.as_ref() != Some(*ins))
+            .cloned();
+
+        if changed_outputs.is_none() && changed_inputs.is_none() {
+            return;
+        }
+
+        self.reconcile_device_changes(
+            changed_outputs.as_deref(),
+            changed_inputs.as_deref(),
+            event_tx,
+        );
+
+        if let Some(outs) = changed_outputs {
+            self.known_output_devices = Some(outs);
+        }
+        if let Some(ins) = changed_inputs {
+            self.known_input_devices = Some(ins);
+        }
+
+        let _ = event_tx.send(AudioEvent::DevicesUpdated {
+            devices: self.known_output_devices.clone().unwrap_or_default(),
+            input_devices: self.known_input_devices.clone().unwrap_or_default(),
             active_device: self.active_device.clone(),
             active_devices: self.active_devices.clone(),
         });
@@ -276,7 +454,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                     .update_passthrough_controls(self.last_passthrough_config.muted, clamped);
             }
             AudioCommand::RefreshDevices => {
-                self.refresh_devices(event_tx);
+                self.refresh_devices(event_tx, true);
             }
             AudioCommand::Shutdown => {
                 self.stop_all_slots(event_tx);
@@ -322,6 +500,11 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                 error: Some(err),
             });
         }
+
+        if self.last_device_poll.elapsed() >= DEVICE_POLL_INTERVAL {
+            self.last_device_poll = Instant::now();
+            self.poll_device_changes(event_tx);
+        }
     }
 }
 
@@ -335,25 +518,19 @@ fn run_worker<B: AudioBackend>(
     state.initialize(initial_audio, &event_tx);
 
     loop {
-        if state.needs_polling() {
-            match cmd_rx.recv_timeout(WORKER_POLL_INTERVAL) {
-                Ok(cmd) => {
-                    if !state.handle_command(cmd, &event_tx) {
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
+        let timeout = if state.needs_polling() {
+            WORKER_POLL_INTERVAL
         } else {
-            match cmd_rx.recv() {
-                Ok(cmd) => {
-                    if !state.handle_command(cmd, &event_tx) {
-                        break;
-                    }
+            DEVICE_POLL_INTERVAL
+        };
+        match cmd_rx.recv_timeout(timeout) {
+            Ok(cmd) => {
+                if !state.handle_command(cmd, &event_tx) {
+                    break;
                 }
-                Err(_) => break,
             }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
 
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -373,6 +550,35 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
+    pub fn try_spawn(initial_audio: AudioRoutingConfig) -> Result<Self, String> {
+        Self::try_spawn_with_backend(CpalRodioBackend::new, initial_audio)
+    }
+
+    pub fn try_spawn_with_backend<B>(
+        backend_factory: impl FnOnce() -> B + Send + 'static,
+        initial_audio: AudioRoutingConfig,
+    ) -> Result<Self, String>
+    where
+        B: AudioBackend,
+    {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+
+        let worker = thread::Builder::new()
+            .name("soundboard-audio".to_string())
+            .spawn(move || {
+                let backend = backend_factory();
+                run_worker(backend, initial_audio, cmd_rx, event_tx);
+            })
+            .map_err(|err| format!("failed to spawn audio worker thread: {err}"))?;
+
+        Ok(Self {
+            cmd_tx,
+            event_rx,
+            worker: Some(worker),
+        })
+    }
+
     pub fn spawn(initial_audio: AudioRoutingConfig) -> Self {
         Self::spawn_with_backend(CpalRodioBackend::new, initial_audio)
     }
@@ -386,19 +592,30 @@ impl AudioEngine {
     {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let worker_event_tx = event_tx.clone();
 
-        let worker = thread::Builder::new()
+        match thread::Builder::new()
             .name("soundboard-audio".to_string())
             .spawn(move || {
                 let backend = backend_factory();
-                run_worker(backend, initial_audio, cmd_rx, event_tx);
-            })
-            .expect("failed to spawn audio worker thread");
-
-        Self {
-            cmd_tx,
-            event_rx,
-            worker: Some(worker),
+                run_worker(backend, initial_audio, cmd_rx, worker_event_tx);
+            }) {
+            Ok(worker) => Self {
+                cmd_tx,
+                event_rx,
+                worker: Some(worker),
+            },
+            Err(err) => {
+                let _ = event_tx.send(AudioEvent::PlaybackError {
+                    slot_id: None,
+                    message: format!("failed to spawn audio worker thread: {err}"),
+                });
+                Self {
+                    cmd_tx,
+                    event_rx,
+                    worker: None,
+                }
+            }
         }
     }
 

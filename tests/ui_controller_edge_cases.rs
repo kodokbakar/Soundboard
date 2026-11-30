@@ -3173,3 +3173,82 @@ fn phase6_1_round11_modals_keep_fixed_width_across_frames() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn phase7_rejects_directory_and_invalid_paths_across_assign_editor_relink_and_play() {
+    let dir = TempDirGuard::new("phase7-invalid-paths");
+    let folder_path = dir.path.join("sounds_folder");
+    fs::create_dir_all(&folder_path).unwrap();
+    let missing_file = dir.path.join("missing.wav");
+    let valid_file = dir.path.join("valid.wav");
+    fs::write(&valid_file, b"RIFF").unwrap();
+
+    let (backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("Speakers".to_string()),
+            ..Default::default()
+        },
+    );
+
+    let cfg_path = dir.path.join("config.json");
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    let _ = app.add_page(Some("Main"));
+
+    // 1. assign_audio_file_to_cell rejects empty and directory paths without mutating config.
+    app.assign_audio_file_to_cell(0, 0, PathBuf::new());
+    assert!(app.audio_error.is_some());
+    assert!(app.config.pages[0].slots.is_empty());
+
+    app.audio_error = None;
+    app.assign_audio_file_to_cell(0, 0, folder_path.clone());
+    assert!(app.audio_error.is_some());
+    assert!(app.config.pages[0].slots.is_empty());
+
+    // Assign a valid file so we have a slot to test editor, relink, and play.
+    app.audio_error = None;
+    app.assign_audio_file_to_cell(0, 0, valid_file.clone());
+    assert_eq!(app.config.pages[0].slots.len(), 1);
+    let slot_id = app.config.pages[0].slots[0].id.clone();
+
+    // 2. save_slot_editor rejects directory paths and keeps editor open with error.
+    app.open_slot_editor(0, 0);
+    app.slot_editor.as_mut().unwrap().audio_path_text = folder_path.to_string_lossy().into_owned();
+    let err = app
+        .save_slot_editor()
+        .expect_err("directory path in slot editor should fail");
+    assert!(err.contains("folder"));
+    assert!(
+        app.slot_editor
+            .as_ref()
+            .and_then(|e| e.error.as_ref())
+            .is_some()
+    );
+    app.slot_editor = None;
+
+    // 3. relink_slot_audio rejects empty, directory, and non-existent paths.
+    assert!(app.relink_slot_audio(&slot_id, PathBuf::new()).is_err());
+    assert!(
+        app.relink_slot_audio(&slot_id, folder_path.clone())
+            .is_err()
+    );
+    assert!(app.relink_slot_audio(&slot_id, missing_file).is_err());
+    assert_eq!(
+        app.config.pages[0].slots[0].audio_path.as_ref(),
+        Some(&valid_file)
+    );
+
+    // 4. play_slot rejects a slot whose audio_path is a directory (e.g. from edited JSON).
+    app.config.pages[0].slots[0].audio_path = Some(folder_path);
+    app.audio_error = None;
+    app.play_slot(&slot_id);
+    assert!(
+        app.audio_error
+            .as_deref()
+            .is_some_and(|e| e.contains("folder")),
+        "expected folder error on play_slot, got {:?}",
+        app.audio_error
+    );
+}
