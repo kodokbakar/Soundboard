@@ -1,4 +1,4 @@
-﻿use std::ffi::OsString;
+use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -523,4 +523,33 @@ fn phase6_1_invalid_theme_string_returns_parse_error() {
 
     let err = load_from_path(&path).expect_err("invalid theme string must fail parsing");
     assert!(matches!(err, ConfigError::Parse { .. }));
+}
+
+#[test]
+fn phase7_directory_audio_path_flagged_missing_and_io_errors_on_dir_config_paths() {
+    let dir = TempDirGuard::new("phase7-dir-paths");
+    let audio_dir = dir.path.join("not_a_file");
+    fs::create_dir_all(&audio_dir).unwrap();
+
+    let mut slot = SoundSlot::new("s1", "Folder");
+    slot.audio_path = Some(audio_dir.clone());
+    let mut page = Page::new("p1", "Main");
+    page.slots.push(slot);
+    let cfg = AppConfig {
+        pages: vec![page],
+        ..Default::default()
+    };
+
+    let missing = find_missing_audio_paths(&cfg);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].slot_id, "s1");
+    assert_eq!(missing[0].original_path, audio_dir);
+
+    let load_err =
+        load_from_path(&dir.path).expect_err("loading a directory as config should fail");
+    assert!(matches!(load_err, ConfigError::Io { .. }));
+
+    let save_err =
+        save_to_path(&dir.path, &cfg).expect_err("saving config onto a directory should fail");
+    assert!(matches!(save_err, ConfigError::Io { .. }));
 }
