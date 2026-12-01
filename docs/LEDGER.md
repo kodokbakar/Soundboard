@@ -27,7 +27,7 @@
 | `phase-6.1` | Phase 6.1 — Material 3 Expressive UI Redesign (Variant A) | `main` (merged `feat/phase6-1-m3e-redesign`) | `DONE` | Merged `5b54219` → `c592ced`; `tester` PASS (110 tests), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test` pass on `main`; comprehensive `DESIGN.md` in tree |
 | `phase-7` | Phase 7 — Stability Hardening & `v1.0.0` Release | `main` (merged `integrate/phase-7`) | `DONE` | Merged `2d2818c` → `e4033fa`; `tester` PASS (116 tests + `cargo build --release`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` pass on `main`; `v1.0.0` ready |
 | `v1.0.1-logo` | `v1.0.1` — Integrate `./assets` logos & icons (window icon, Windows `.exe` `.ico` resource, in-app brand symbol, docs, `1.0.1` bump) | `main` (merged `feat/v1-0-1-logo`) | `DONE` | Merged `87c1959` → `b888237`; `tester` PASS (118 tests + release build), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` + `VersionInfo` `1.0.1.0` pass on `main` |
-| `docs-changelog` | Author explicit `CHANGELOG.md` covering full release & phase history (`v0.1.0`–`v1.0.1`) | `docs/changelog` (`../soundboard-KB-wt/changelog`) | `WIP` | Claimed; dispatching `docs-writer` |
+| `docs-changelog` | Author explicit `CHANGELOG.md` covering full release & phase history (`Phase 0`–`v1.0.1`) | `docs/changelog` (`../soundboard-KB-wt/changelog`) | `WIP` | Verified `3b3addb`: `reviewer` APPROVE (Round 2), `tester` PASS (118 tests, `fmt`/`check`/`clippy`); awaiting human approval to merge into `main` via `integrator` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
