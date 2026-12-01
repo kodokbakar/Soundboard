@@ -13,7 +13,7 @@ Logo & Brand Asset Integration (`Cargo.toml` bumped from `1.0.0` to `1.0.1`).
 ### Added
 - `build.rs`: zero-dependency Windows resource embedding script using `rc.exe` (via `PATH` or Windows Kits 10) to embed `assets/soundboard-app.ico` and `VERSIONINFO` (`1.0.1.0`, `ProductName: Soundboard`, `OriginalFilename: soundboard-kb.exe`) on Windows targets.
 - `src/ui/mod.rs`: application window icon loaded from `assets/icon-192.png` via `eframe::icon_data::from_png_bytes` and wired into `ViewportBuilder::with_icon`.
-- `src/ui/icons.rs` & `src/ui/views/grid.rs`: `paint_brand_symbol` rendered inside empty sound pad slots.
+- `src/ui/icons.rs` & `src/ui/views/grid.rs`: `paint_brand_symbol` rendered inside the `"No pages yet"` empty-state card.
 
 ### Changed
 - `Cargo.toml` & `Cargo.lock`: bumped package version to `1.0.1`.
@@ -55,12 +55,12 @@ Phase 7 — Stability Hardening & `v1.0.0` Release (`Cargo.toml` bumped from `0.
 Material 3 Expressive UI Redesign (`Variant A`).
 
 ### Added
-- `src/ui/theme.rs`: Material 3 Expressive Teal seed palette with 36 semantic `M3Theme` / `M3Palette` color roles, flat tonal `surface_container*` layering with `1px` `outline_variant` borders (`Shadow::NONE`), WCAG AA contrast, and `System`, `Dark`, and `Light` theme modes.
+- `src/ui/theme.rs`: Material 3 Expressive Teal seed palette with semantic `M3Palette` color roles (`DARK_PALETTE` / `LIGHT_PALETTE`), flat tonal `surface_container*` layering with `1px` `outline_variant` borders (`Shadow::NONE`), WCAG AA contrast, and `ThemeMode` (`System`, `Dark`, and `Light`).
 - `src/ui/icons.rs`: custom `egui::Painter` icon primitives and Lucide-inspired vector icons.
 - `DESIGN.md`: Material 3 Expressive design system specification documenting tokens, Variant A workspace anatomy, pad states, and modal geometry.
 
 ### Changed
-- `src/ui/views/top_bar.rs`: implemented Variant A single-row floating top bar (`Silence`, `Out:` device selector, `Routing (+N)`, `Mic: Live`/`Mic: Muted` toggle, capsule `Master Volume` slider, `Quick Search (Ctrl+F)` pill, `Config` popover housing Global/Local Silence hotkeys and JSON Export/Import, and `Theme` selector).
+- `src/ui/views/top_bar.rs`: implemented Variant A single-row floating top bar (`Silence`, `Out:` device selector, `Routing (+N)`, `Mic: Live`/`Mic: Muted` toggle, capsule `Master Volume` slider, `Search (Ctrl+F)` pill, `Config` popover housing Global/Local Silence hotkeys and JSON Export/Import, and `Theme` selector).
 - `src/ui/views/grid.rs`: deterministic reactive pad grid (`1024×720` default window, `320×240` minimum) with corner radius morphing (`20px` idle to `12px` active `Playing`/`Paused`), inline `Pause`/`Resume` and `Stop` pill controls, separate metadata pill chips (`G:`, `L:`, `LOOP`, `STOP OTHERS`, `MISSING`), pad edit button, and auto-contrast text/chips for custom pad colors.
 - `src/ui/views/modals.rs` & `src/ui/views/routing.rs`: `28px`-rounded modals (`Edit Sound Slot`, `Page Settings`, `Missing Audio Files`, `Confirmation`, and `Audio Routing & Passthrough`) with fixed locked widths, scrollable content on short viewports, `40×40` `X` close buttons on `Edit Sound Slot` and `Audio Routing & Passthrough`, and click-to-record hotkey fields.
 - `src/model.rs` & `src/ui/mod.rs`: persisted theme preference via backward-compatible `#[serde(default)]` field in `AppConfig` and configured `build_native_options` (`1024×720` default, `320×240` min).
@@ -76,7 +76,7 @@ Portability, UX Polish & Extensibility (`Beta`).
 
 ### Added
 - `src/config.rs`: JSON configuration export and import with missing-audio path detection (`MissingAudioSlot`), batch folder relocation (`Locate Folder...`), and per-slot relinking (`Relink...`).
-- `src/model.rs` & `src/main.rs`: `WindowGeometry` persistence (window width, height, position, and maximized state) with bounds validation (`MIN_WINDOW_WIDTH`/`MIN_WINDOW_HEIGHT` to `MAX_WINDOW_WIDTH`/`MAX_WINDOW_HEIGHT`/`MAX_WINDOW_COORD`).
+- `src/model.rs` & `src/main.rs`: `WindowGeometry` persistence (window width, height, position, and maximized state) with bounds validation (`MIN_WINDOW_WIDTH`/`MIN_WINDOW_HEIGHT` to `MAX_WINDOW_DIM`/`MAX_WINDOW_COORD`).
 - `src/ui/mod.rs` & `src/ui/views/modals.rs`: `PendingConfirmation` modal prompts for destructive actions (`DeletePage`, `ClearSlot`, `ImportConfig` with option to keep current `AudioRoutingConfig` or replace it) and `Missing Audio Files` dialog.
 
 ### Testing
