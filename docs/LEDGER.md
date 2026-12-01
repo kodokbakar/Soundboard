@@ -28,6 +28,7 @@
 | `phase-7` | Phase 7 — Stability Hardening & `v1.0.0` Release | `main` (merged `integrate/phase-7`) | `DONE` | Merged `2d2818c` → `e4033fa`; `tester` PASS (116 tests + `cargo build --release`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` pass on `main`; `v1.0.0` ready |
 | `v1.0.1-logo` | `v1.0.1` — Integrate `./assets` logos & icons (window icon, Windows `.exe` `.ico` resource, in-app brand symbol, docs, `1.0.1` bump) | `main` (merged `feat/v1-0-1-logo`) | `DONE` | Merged `87c1959` → `b888237`; `tester` PASS (118 tests + release build), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` + `VersionInfo` `1.0.1.0` pass on `main` |
 | `docs-changelog` | Author explicit `CHANGELOG.md` covering full release & phase history (`Phase 0`–`v1.0.1`) | `main` (merged `docs/changelog`) | `DONE` | Merged `3b3addb` → `1d61a63`; `reviewer` APPROVE (Round 2), `tester` PASS; `fmt`/`check`/`clippy -D warnings`/`test -j 1` (118 passed) pass on integrated state |
+| `v1.0.2-issue1` | `v1.0.2` (1/3) — Implement Issue #1: configurable output keep-alive signal (`keep_alive`) to prevent Bluetooth/DAC sleep start-cutoff | `feat/v1-0-2-issue1` (`../soundboard-KB-wt/v1.0.2-issue1`) | `WIP` | Claimed; sequential `v1.0.2` step 1 of 3; planning `AudioRoutingConfig`, `OutputConfigRequest`, `rodio` keep-alive `Source`, and UI toggle |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
