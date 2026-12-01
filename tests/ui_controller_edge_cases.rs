@@ -3594,3 +3594,65 @@ fn issue1_routing_close_footer_pinned_and_keep_alive_across_viewports() {
         );
     }
 }
+
+#[test]
+fn issue1_routing_many_devices_close_footer_fits_compact_and_desktop() {
+    let devices = vec![
+        "Output 1", "Output 2", "Output 3", "Output 4", "Output 5", "Output 6", "Output 7",
+        "Output 8", "Output 9",
+    ];
+    for (vw, vh) in [(1024.0_f32, 720.0_f32), (320.0_f32, 240.0_f32)] {
+        let dir = TempDirGuard::new(&format!("issue1-routing-many-{vw}x{vh}"));
+        let cfg_path = dir.path.join("config.json");
+        let (backend, _state) = MockBackend::new(devices.clone());
+        let engine =
+            AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+        let mut app =
+            SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+        poll_until(&mut app, |a| a.devices_loaded);
+        app.routing_window_open = true;
+
+        let ctx = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(vw, vh));
+        let run_at = |app: &mut SoundboardApp,
+                      events: Vec<egui::Event>|
+         -> Vec<egui::epaint::ClippedShape> {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut out.shapes)
+        };
+
+        let _ = run_at(&mut app, vec![]);
+        let shapes = run_at(&mut app, vec![]);
+
+        let (close_rect, close_clip) = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Close" => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), cs.clip_rect))
+                }
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("missing pinned 'Close' footer with 9 devices at {vw}x{vh}"));
+
+        assert!(
+            close_rect.left() >= 0.0
+                && close_rect.right() <= vw
+                && close_rect.top() >= 0.0
+                && close_rect.bottom() <= vh,
+            "Close footer out of viewport bounds with 9 devices at {vw}x{vh}: {close_rect:?}"
+        );
+        assert!(
+            close_clip.contains(close_rect.center()),
+            "Close footer clipped with 9 devices at {vw}x{vh}: rect={close_rect:?}, clip={close_clip:?}"
+        );
+    }
+}
