@@ -36,7 +36,7 @@ impl SoundboardApp {
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
         let modal_w = 460.0_f32.min(max_w);
-        let scroll_max_h = (avail.height() - 134.0).max(96.0);
+        let scroll_max_h = (avail.height() - 150.0).max(86.0);
 
         let default_pos = egui::pos2(
             (avail.center().x - 230.0).max(avail.left() + 12.0),
@@ -158,6 +158,10 @@ impl SoundboardApp {
                                         });
                                     ui.end_row();
 
+                                    ui.label("Keep Output Awake");
+                                    theme::m3_switch(ui, &mut next_keep_alive, palette);
+                                    ui.end_row();
+
                                     ui.label("Additional Outputs");
                                     ui.vertical(|ui| {
                                         if other_outputs.is_empty() {
@@ -205,10 +209,6 @@ impl SoundboardApp {
                                                 );
                                             }
                                         });
-                                    ui.end_row();
-
-                                    ui.label("Keep Output Awake");
-                                    theme::m3_switch(ui, &mut next_keep_alive, palette);
                                     ui.end_row();
                                 });
 
