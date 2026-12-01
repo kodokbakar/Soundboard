@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phases 0–7 (`v1.0.0` Release) are `DONE` on `main`. All release hardening, Material 3 Expressive UI (`DESIGN.md`), user/QA documentation (`README.md`, `docs/QA_MATRIX.md`), and optimized release build (`cargo build --release`) are verified and merged.
+- **Current Objective**: Phases 0–7 & `v1.0.1` (`v1.0.1` Logo Integration) are `DONE` on `main`. Release hardening, Material 3 Expressive UI (`DESIGN.md`), `./assets` branding (`soundboard-app.ico` + `VERSIONINFO`, window icon, empty-state brand symbol), user/QA docs (`README.md`, `docs/QA_MATRIX.md`), and optimized release build (`cargo build --release`) are verified and merged.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -26,7 +26,7 @@
 | `phase-6.1-roadmap` | Document explicit Phase 6.1 Material 3 Expressive UI Redesign spec (Variant A top bar, Teal palette, Dark/Light/System) in `ROADMAP.md` | `main` (merged `docs/phase6-1-roadmap`) | `DONE` | Merged `b21e9e4` → `c1e9f87`; `ROADMAP.md` updated on `main`; FigCraft spec saved (`Soundboard-App.figcraft`) |
 | `phase-6.1` | Phase 6.1 — Material 3 Expressive UI Redesign (Variant A) | `main` (merged `feat/phase6-1-m3e-redesign`) | `DONE` | Merged `5b54219` → `c592ced`; `tester` PASS (110 tests), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test` pass on `main`; comprehensive `DESIGN.md` in tree |
 | `phase-7` | Phase 7 — Stability Hardening & `v1.0.0` Release | `main` (merged `integrate/phase-7`) | `DONE` | Merged `2d2818c` → `e4033fa`; `tester` PASS (116 tests + `cargo build --release`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` pass on `main`; `v1.0.0` ready |
-| `v1.0.1-logo` | `v1.0.1` — Integrate `./assets` logos & icons (window icon, Windows `.exe` `.ico` resource, in-app brand symbol, docs, `1.0.1` bump) | `feat/v1-0-1-logo` (`../soundboard-KB-wt/v1.0.1-logo`) | `WIP` | Round 2 (`87c1959`): removed top-bar brand logo badge (`top_bar.rs` unchanged vs `main`), kept `1.0.1` bump, `build.rs` (`soundboard-app.ico` + `VERSIONINFO`), `load_app_icon` (`icon-192.png`), empty-state `paint_brand_symbol`, docs & tests; `tester` PASS (118 tests + release build), `reviewer` APPROVE; awaiting human merge approval |
+| `v1.0.1-logo` | `v1.0.1` — Integrate `./assets` logos & icons (window icon, Windows `.exe` `.ico` resource, in-app brand symbol, docs, `1.0.1` bump) | `main` (merged `feat/v1-0-1-logo`) | `DONE` | Merged `87c1959` → `b888237`; `tester` PASS (118 tests + release build), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test`/`build --release` + `VersionInfo` `1.0.1.0` pass on `main` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
