@@ -35,7 +35,7 @@ Use this checklist to verify end-to-end runtime behavior across audio routing, h
 
 | ID | Area | Scenario / Steps | Expected Result | Status | Note |
 |---|---|---|---|---|---|
-| QA-3.1 | Enable & Mute Toggle | Open `Audio Routing & Passthrough`, enable `Enable Passthrough`, and toggle `Mic: Live` / `Mic: Muted` in both the top bar and Routing modal. | Top bar shows `Mic: Live` when unmuted and `Mic: Muted` when muted; microphone audio stops immediately on mute. | `FAIL` | |
+| QA-3.1 | Enable & Mute Toggle | Open `Audio Routing & Passthrough`, enable `Enable Passthrough`, and toggle `Mic: Live` / `Mic: Muted` in both the top bar and Routing modal. | Top bar shows `Mic: Live` when unmuted and `Mic: Muted` when muted; microphone audio stops immediately on mute. | `FAIL` | input passthrough stream error: A buffer underrun or overrun occurred. |
 | QA-3.2 | Passthrough Volume | Adjust `Passthrough Volume` slider while speaking into the microphone. | Routed mic output level scales smoothly without clipping or restarting the stream unnecessarily. | `PENDING` | |
 | QA-3.3 | Output Targets | Test passthrough with no target output devices checked (follows Soundboard outputs) vs explicit target output device(s) selected. | With no explicit targets checked, passthrough follows Soundboard's configured outputs; explicit selection routes mic only to the checked target device(s). | `PENDING` | |
 | QA-3.4 | Feedback Caution | Enable live mic passthrough while routing to the primary speakers. | Caution banner appears: *"Caution: Routing live mic to your primary speakers can cause audio feedback."* | `PENDING` | |
