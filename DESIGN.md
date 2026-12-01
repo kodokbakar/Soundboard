@@ -289,6 +289,10 @@ M3E defines a 10-step corner scale (`0, 4, 8, 12, 16, 20, 28, 32, 48, Full`). So
 
 - **`m3_switch`:** `44 × 24px` pill track (`primary` when checked, `surface_container_highest` + `1.5px outline` when unchecked) with `animate_bool_responsive` interpolating thumb radius (`7.0 -> 9.0px`) and horizontal center.
 - **Vector Icons (`Icon` enum, 16 variants on a `24×24` Lucide-style grid):** `Play`, `Pause`, `Square`, `Pencil`, `X`, `Search`, `Plus`, `ChevronDown`, `Mic`, `MicOff`, `Sun`, `Moon`, `Monitor`, `SlidersHorizontal`, `RefreshCw`, `VolumeX`.
+- **Brand Mark & Application Icons (`v1.0.1`):**
+  - **In-App Brand Symbol (`src/ui/icons.rs::paint_brand_symbol`):** Vector mark on a `256×256` coordinate grid matching `assets/logo-symbol.svg` / `assets/logo-symbol-dark.svg` (3 rounded `on_surface` pads + 3 `primary` waveform bars). Rendered as a `24×24px` leading badge in the Floating Top App Bar (`src/ui/views/top_bar.rs`, with `"Soundboard v<CARGO_PKG_VERSION>"` hover tooltip) and as a `56×56px` centerpiece above `"No pages yet"` in the empty-state card (`src/ui/views/grid.rs`).
+  - **Window Icon (`src/ui/mod.rs::load_app_icon`):** Embeds `assets/icon-192.png` via `eframe::icon_data::from_png_bytes` and attaches it to `ViewportBuilder::with_icon` in `build_native_options`.
+  - **Windows Executable Icon & `VERSIONINFO` (`build.rs`):** On Windows targets, compiles a headerless `.rc` script with `rc.exe` to embed `assets/soundboard-app.ico` and `VERSIONINFO` into `soundboard-kb.exe`.
 
 ### 6.6 Dialog & Action Hierarchy
 
