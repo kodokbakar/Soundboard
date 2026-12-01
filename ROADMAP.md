@@ -110,3 +110,10 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - [x] Comprehensive verification: domain/config unit tests, audio state-machine tests, `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check`, and a manual QA matrix across single/multi-output, hotkeys, and passthrough (`docs/QA_MATRIX.md`).
 - [x] Produce an optimized release build (`cargo build --release`) and update the user guide in `README.md`.
 - **Completion Criteria (`v1.0.0`):** Zero critical/blocker bugs, all Cargo checks passing, and release binaries ready for distribution.
+
+---
+
+## V1.0.2
+- [ ] Implement issue 1
+- [ ] fix fail QA-3.1 in docs\QA_MATRIX.md
+- [ ] add release on github for windows (linux,macos next time)
