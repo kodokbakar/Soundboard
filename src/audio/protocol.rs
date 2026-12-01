@@ -133,6 +133,7 @@ pub struct OutputConfigRequest {
     pub primary: Option<String>,
     pub extras: Vec<String>,
     pub buffer_frames: Option<u32>,
+    pub keep_alive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

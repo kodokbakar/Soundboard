@@ -136,6 +136,8 @@ pub struct AudioRoutingConfig {
     pub extra_output_devices: Vec<String>,
     #[serde(default)]
     pub output_buffer_frames: Option<u32>,
+    #[serde(default)]
+    pub keep_alive: bool,
     #[serde(default = "default_volume")]
     pub master_volume: f32,
     #[serde(default)]
@@ -148,6 +150,7 @@ impl Default for AudioRoutingConfig {
             output_device: None,
             extra_output_devices: Vec::new(),
             output_buffer_frames: None,
+            keep_alive: false,
             master_volume: DEFAULT_VOLUME,
             passthrough: InputPassthroughConfig::default(),
         }

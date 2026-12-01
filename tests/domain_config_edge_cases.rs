@@ -553,3 +553,23 @@ fn phase7_directory_audio_path_flagged_missing_and_io_errors_on_dir_config_paths
         save_to_path(&dir.path, &cfg).expect_err("saving config onto a directory should fail");
     assert!(matches!(save_err, ConfigError::Io { .. }));
 }
+
+#[test]
+fn issue1_keep_alive_legacy_json_defaults_false_and_round_trips() {
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "audio": { "output_device": "Speakers", "master_volume": 0.75 }
+    }"#;
+    let decoded: AppConfig = serde_json::from_str(legacy_json).expect("legacy json");
+    assert!(!decoded.audio.keep_alive);
+    assert_eq!(decoded.validate(), Ok(()));
+
+    let dir = TempDirGuard::new("issue1-keep-alive-roundtrip");
+    let path = dir.path.join("config.json");
+    let mut cfg = AppConfig::default();
+    cfg.audio.keep_alive = true;
+    save_to_path(&path, &cfg).expect("save keep_alive config");
+    let loaded = load_from_path(&path).expect("load keep_alive config");
+    assert!(loaded.audio.keep_alive);
+    assert_eq!(loaded, cfg);
+}

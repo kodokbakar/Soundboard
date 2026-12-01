@@ -23,6 +23,7 @@ impl SoundboardApp {
         let mut next_primary = self.config.audio.output_device.clone();
         let mut toggle_extra: Option<String> = None;
         let mut next_output_buf = self.config.audio.output_buffer_frames;
+        let mut next_keep_alive = self.config.audio.keep_alive;
         let mut next_pt_enabled = self.config.audio.passthrough.enabled;
         let mut next_pt_muted = self.config.audio.passthrough.muted;
         let mut next_pt_input = self.config.audio.passthrough.input_device.clone();
@@ -35,7 +36,7 @@ impl SoundboardApp {
         let avail = ctx.content_rect();
         let max_w = (avail.width() - 24.0).max(260.0);
         let modal_w = 460.0_f32.min(max_w);
-        let scroll_max_h = (avail.height() - 84.0).max(96.0);
+        let scroll_max_h = (avail.height() - 150.0).max(86.0);
 
         let default_pos = egui::pos2(
             (avail.center().x - 230.0).max(avail.left() + 12.0),
@@ -101,7 +102,6 @@ impl SoundboardApp {
                             .show(ui, |ui| {
                                 let inner_w = (content_w - 14.0).max(160.0);
                                 let inner_card_w = (inner_w - 26.0).max(160.0);
-                                let footer_w = inner_w;
                                 let label_w = if inner_card_w >= 320.0 { 152.0 } else { 96.0 };
                                 let ctrl_w = (inner_card_w - label_w - 10.0).max(110.0);
 
@@ -156,6 +156,10 @@ impl SoundboardApp {
                                                 );
                                             }
                                         });
+                                    ui.end_row();
+
+                                    ui.label("Keep Output Awake");
+                                    theme::m3_switch(ui, &mut next_keep_alive, palette);
                                     ui.end_row();
 
                                     ui.label("Additional Outputs");
@@ -213,6 +217,16 @@ impl SoundboardApp {
                                 egui::Label::new(
                                     egui::RichText::new(
                                         "Note: Multiple OS output streams run on independent hardware clocks and may drift slightly.",
+                                    )
+                                    .size(TYPE_LABEL_SM)
+                                    .color(palette.on_surface_variant),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(
+                                        "Keep Output Awake sends an inaudible signal to prevent Bluetooth/DAC sleep cutoff.",
                                     )
                                     .size(TYPE_LABEL_SM)
                                     .color(palette.on_surface_variant),
@@ -449,29 +463,29 @@ impl SoundboardApp {
                                 .wrap(),
                             );
                         });
-
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(footer_w, 38.0),
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if theme::pill_button_sized(
-                                    ui,
-                                    egui::RichText::new("Close").size(14.5).strong(),
-                                    egui::vec2(112.0, 38.0),
-                                    palette.surface_container,
-                                    palette.on_surface_variant,
-                                    egui::Stroke::new(1.0, palette.outline_variant),
-                                )
-                                .clicked()
-                                {
-                                    close_clicked = true;
-                                }
-                            },
-                        );
                             });
                     });
+
+                ui.add_space(4.0);
+                ui.separator();
+                ui.allocate_ui_with_layout(
+                    egui::vec2((modal_w - 44.0).max(160.0), 38.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if theme::pill_button_sized(
+                            ui,
+                            egui::RichText::new("Close").size(14.5).strong(),
+                            egui::vec2(112.0, 38.0),
+                            palette.surface_container,
+                            palette.on_surface_variant,
+                            egui::Stroke::new(1.0, palette.outline_variant),
+                        )
+                        .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                    },
+                );
             });
 
         if close_clicked {
@@ -487,6 +501,9 @@ impl SoundboardApp {
         }
         if next_output_buf != self.config.audio.output_buffer_frames {
             self.set_output_buffer_frames(next_output_buf);
+        }
+        if next_keep_alive != self.config.audio.keep_alive {
+            self.set_output_keep_alive(next_keep_alive);
         }
         if next_pt_enabled != self.config.audio.passthrough.enabled {
             self.set_passthrough_enabled(next_pt_enabled);

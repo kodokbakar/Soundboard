@@ -871,6 +871,21 @@ impl SoundboardApp {
         self.set_output_routing(device_name, extras, buffer_frames);
     }
 
+    fn send_output_config(&mut self) {
+        self.persist_config();
+
+        if let Some(audio) = &self.audio
+            && let Err(err) = audio.send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
+                primary: self.config.audio.output_device.clone(),
+                extras: self.config.audio.extra_output_devices.clone(),
+                buffer_frames: self.config.audio.output_buffer_frames,
+                keep_alive: self.config.audio.keep_alive,
+            }))
+        {
+            self.audio_error = Some(err);
+        }
+    }
+
     pub fn set_output_routing(
         &mut self,
         primary: Option<String>,
@@ -880,17 +895,12 @@ impl SoundboardApp {
         self.config.audio.output_device = primary;
         self.config.audio.extra_output_devices = extras;
         self.config.audio.output_buffer_frames = buffer_frames;
-        self.persist_config();
+        self.send_output_config();
+    }
 
-        if let Some(audio) = &self.audio
-            && let Err(err) = audio.send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
-                primary: self.config.audio.output_device.clone(),
-                extras: self.config.audio.extra_output_devices.clone(),
-                buffer_frames: self.config.audio.output_buffer_frames,
-            }))
-        {
-            self.audio_error = Some(err);
-        }
+    pub fn set_output_keep_alive(&mut self, keep_alive: bool) {
+        self.config.audio.keep_alive = keep_alive;
+        self.send_output_config();
     }
 
     pub fn toggle_extra_output_device(&mut self, device_name: &str) {
@@ -1078,6 +1088,7 @@ impl SoundboardApp {
                     primary: self.config.audio.output_device.clone(),
                     extras: self.config.audio.extra_output_devices.clone(),
                     buffer_frames: self.config.audio.output_buffer_frames,
+                    keep_alive: self.config.audio.keep_alive,
                 })) {
                     self.audio_error = Some(err);
                 }
