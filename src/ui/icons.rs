@@ -1,5 +1,31 @@
 use eframe::egui;
 
+use crate::ui::theme::M3Palette;
+
+pub fn paint_brand_symbol(painter: &egui::Painter, rect: egui::Rect, palette: &M3Palette) {
+    let side = rect.width().min(rect.height());
+    let scale = side / 256.0;
+    let origin = rect.center() - egui::vec2(side * 0.5, side * 0.5);
+
+    let draw_part = |x: f32, y: f32, w: f32, h: f32, rx: f32, color: egui::Color32| {
+        let part_rect = egui::Rect::from_min_size(
+            origin + egui::vec2(x * scale, y * scale),
+            egui::vec2(w * scale, h * scale),
+        );
+        painter.rect_filled(part_rect, rx * scale, color);
+    };
+
+    // 3 pads (on_surface)
+    draw_part(24.0, 24.0, 94.0, 94.0, 22.0, palette.on_surface);
+    draw_part(24.0, 138.0, 94.0, 94.0, 22.0, palette.on_surface);
+    draw_part(138.0, 138.0, 94.0, 94.0, 22.0, palette.on_surface);
+
+    // 3 waveform bars (primary)
+    draw_part(138.0, 48.0, 22.0, 48.0, 11.0, palette.primary);
+    draw_part(174.0, 22.0, 22.0, 98.0, 11.0, palette.primary);
+    draw_part(210.0, 38.0, 22.0, 66.0, 11.0, palette.primary);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Play,

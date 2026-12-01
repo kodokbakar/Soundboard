@@ -1,5 +1,5 @@
 # Soundboard
-![Soundboard Banner](assets\soundboard-banner.png)
+![Soundboard Banner](assets/soundboard-banner.png)
 
 Desktop soundboard application in Rust (`eframe`/`egui`, `rodio`, `cpal`) with multi-output routing, microphone passthrough, global/local hotkeys, and JSON-backed configuration.
 
@@ -33,6 +33,8 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ## Project Layout
 
 ```text
+assets/            # Brand logos, banner, and app icons (.ico, .png, .svg)
+build.rs           # Windows .exe icon and VERSIONINFO resource embedding
 src/
 ├── main.rs        # Application entry point
 ├── model.rs       # Domain models, validation, and config schema

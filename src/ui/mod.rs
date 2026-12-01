@@ -85,9 +85,16 @@ pub enum PendingConfirmation {
     },
 }
 
+pub fn load_app_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-192.png")).ok()
+}
+
 pub fn build_native_options(window: Option<&WindowGeometry>) -> eframe::NativeOptions {
     let mut viewport =
         egui::ViewportBuilder::default().with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT]);
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
 
     if let Some(w) = window {
         let width = if w.width.is_finite() && w.width > 0.0 {

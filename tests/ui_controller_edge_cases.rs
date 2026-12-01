@@ -3252,3 +3252,112 @@ fn phase7_rejects_directory_and_invalid_paths_across_assign_editor_relink_and_pl
         app.audio_error
     );
 }
+
+#[test]
+fn v1_0_1_app_icon_decodes_and_populates_native_viewport() {
+    let icon = soundboard_kb::ui::load_app_icon().expect("icon-192.png should decode");
+    assert_eq!(icon.width, 192);
+    assert_eq!(icon.height, 192);
+    assert_eq!(icon.rgba.len(), 192 * 192 * 4);
+
+    let opts = soundboard_kb::ui::build_native_options(None);
+    assert!(opts.viewport.icon.is_some());
+}
+
+#[test]
+fn v1_0_1_brand_symbol_renders_in_empty_state_and_not_top_bar() {
+    use soundboard_kb::model::ThemeMode;
+
+    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+        for (w, h) in [(1024.0, 720.0), (320.0, 240.0)] {
+            for has_pages in [false, true] {
+                let dir = TempDirGuard::new("v1-0-1-brand-symbol");
+                let cfg_path = dir.path.join("config.json");
+                let mut cfg = AppConfig {
+                    theme,
+                    ..Default::default()
+                };
+                if has_pages {
+                    cfg.pages.push(Page {
+                        id: "page-1".to_string(),
+                        name: "Main".to_string(),
+                        rows: 2,
+                        cols: 2,
+                        slots: Vec::new(),
+                    });
+                }
+                let mut app = SoundboardApp::with_parts(cfg, Some(cfg_path), None, None);
+
+                let ctx = egui::Context::default();
+                let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+
+                // Warm up one frame so Panel::top settles.
+                let mut warm = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
+                warm.textures_delta.clear();
+
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
+                let shapes = std::mem::take(&mut out.shapes);
+                out.textures_delta.clear();
+
+                let mut topbar_pad_rects = 0usize;
+                let mut empty_pad_rects = 0usize;
+
+                for cs in &shapes {
+                    if let egui::epaint::Shape::Rect(r) = &cs.shape {
+                        assert!(r.rect.is_finite(), "non-finite rect in {theme:?} {w}x{h}");
+                        if r.stroke == egui::Stroke::NONE
+                            && r.corner_radius.nw > 0
+                            && (r.rect.width() - r.rect.height()).abs() < 0.1
+                        {
+                            // 24x24 brand symbol pads: 94 * 24 / 256 = 8.8125
+                            if (r.rect.width() - (94.0 * 24.0 / 256.0)).abs() < 0.25 {
+                                topbar_pad_rects += 1;
+                            }
+                            // 56x56 brand symbol pads: 94 * 56 / 256 = 20.5625
+                            if (r.rect.width() - (94.0 * 56.0 / 256.0)).abs() < 0.25 {
+                                empty_pad_rects += 1;
+                            }
+                        }
+                    }
+                }
+
+                assert_eq!(
+                    topbar_pad_rects, 0,
+                    "expected no top-bar brand symbol pads in {theme:?} {w}x{h} (has_pages={has_pages})"
+                );
+                if !has_pages {
+                    if w >= 800.0 && h >= 600.0 {
+                        assert_eq!(
+                            empty_pad_rects, 3,
+                            "expected 3 empty-state brand symbol pads in {theme:?} {w}x{h}"
+                        );
+                        let has_empty_heading = shapes.iter().any(|cs| match &cs.shape {
+                            egui::epaint::Shape::Text(t) => {
+                                t.galley.text().contains("No pages yet")
+                            }
+                            _ => false,
+                        });
+                        assert!(
+                            has_empty_heading,
+                            "expected 'No pages yet' heading in {theme:?} {w}x{h}"
+                        );
+                    }
+                } else {
+                    assert_eq!(empty_pad_rects, 0);
+                }
+            }
+        }
+    }
+}

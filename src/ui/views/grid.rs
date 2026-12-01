@@ -78,6 +78,18 @@ impl SoundboardApp {
                             .inner_margin(egui::Margin::same(28))
                             .show(ui, |ui| {
                                 ui.vertical_centered(|ui| {
+                                    let (brand_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(56.0, 56.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if ui.is_rect_visible(brand_rect) {
+                                        icons::paint_brand_symbol(
+                                            ui.painter(),
+                                            brand_rect,
+                                            palette,
+                                        );
+                                    }
+                                    ui.add_space(12.0);
                                     ui.label(
                                         egui::RichText::new("No pages yet")
                                             .size(TYPE_HEADLINE_SM)
