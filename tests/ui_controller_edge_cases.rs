@@ -110,6 +110,7 @@ struct MockBackendState {
     players: Vec<(PathBuf, MockPlayer)>,
     passthrough_muted: bool,
     passthrough_volume: f32,
+    open_output_requests: Vec<OutputConfigRequest>,
 }
 
 #[derive(Clone)]
@@ -148,7 +149,8 @@ impl AudioBackend for MockBackend {
     }
 
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
-        let guard = self.state.lock().unwrap();
+        let mut guard = self.state.lock().unwrap();
+        guard.open_output_requests.push(request.clone());
         self.active_outputs.clear();
 
         let mut warnings = Vec::new();
@@ -3360,4 +3362,148 @@ fn v1_0_1_brand_symbol_renders_in_empty_state_and_not_top_bar() {
             }
         }
     }
+}
+
+#[test]
+fn issue1_keep_alive_controller_persistence_import_and_headless_routing_toggle() {
+    let dir = TempDirGuard::new("issue1-keep-alive-ui");
+    let cfg_path = dir.path.join("config.json");
+    let (backend, state) = MockBackend::new(vec!["Speakers", "Headphones"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(
+        AppConfig::default(),
+        Some(cfg_path.clone()),
+        None,
+        Some(engine),
+    );
+    poll_until(&mut app, |a| a.devices_loaded);
+    assert!(!app.config.audio.keep_alive);
+    assert!(!state.lock().unwrap().open_output_requests[0].keep_alive);
+
+    // 1. set_output_keep_alive updates config, persists to disk, and forwards OutputConfigRequest.
+    app.set_output_keep_alive(true);
+    assert!(app.config.audio.keep_alive);
+    poll_until(&mut app, |a| {
+        let _ = a;
+        state.lock().unwrap().open_output_requests.len() >= 2
+    });
+    assert!(state.lock().unwrap().open_output_requests[1].keep_alive);
+    let persisted = load_from_path(&cfg_path).expect("load persisted config");
+    assert!(persisted.audio.keep_alive);
+
+    // 2. apply_imported_config with keep_current_audio = false forwards imported keep_alive.
+    let mut imported = AppConfig::default();
+    imported.audio.output_device = Some("Headphones".to_string());
+    imported.audio.keep_alive = false;
+    app.apply_imported_config(imported, false);
+    assert!(!app.config.audio.keep_alive);
+    poll_until(&mut app, |a| {
+        a.active_output_device.as_deref() == Some("Headphones")
+            && state.lock().unwrap().open_output_requests.len() >= 3
+    });
+    assert!(!state.lock().unwrap().open_output_requests[2].keep_alive);
+
+    let mut imported_on = AppConfig::default();
+    imported_on.audio.output_device = Some("Speakers".to_string());
+    imported_on.audio.keep_alive = true;
+    app.apply_imported_config(imported_on, false);
+    assert!(app.config.audio.keep_alive);
+    poll_until(&mut app, |a| {
+        a.active_output_device.as_deref() == Some("Speakers")
+            && state.lock().unwrap().open_output_requests.len() >= 4
+    });
+    assert!(state.lock().unwrap().open_output_requests[3].keep_alive);
+
+    // 3. Headless render_routing_window renders "Keep Output Awake", toggles it cleanly, and keeps fixed width.
+    let ctx = egui::Context::default();
+    let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
+    app.routing_window_open = true;
+
+    let run_at =
+        |app: &mut SoundboardApp, events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(desktop),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut out.shapes)
+        };
+
+    let _ = run_at(&mut app, vec![]);
+    let shapes = run_at(&mut app, vec![]);
+
+    let modal_w_before = shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect.width())
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("missing routing modal_frame");
+    assert!(
+        (modal_w_before - 460.0).abs() <= 20.0,
+        "unexpected routing modal width: {modal_w_before}"
+    );
+
+    let label_rect = shapes
+        .iter()
+        .find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Keep Output Awake" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .expect("missing 'Keep Output Awake' label in routing window");
+
+    // Switch sits in column 2 of routing_multi_output_grid (right of label_w=152 + spacing=10).
+    let switch_pos = egui::pos2(label_rect.left() + 152.0 + 24.0, label_rect.center().y);
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(switch_pos),
+                egui::Event::PointerButton {
+                    pos: switch_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(
+        !app.config.audio.keep_alive,
+        "clicking Keep Output Awake switch should toggle keep_alive from true to false"
+    );
+    poll_until(&mut app, |a| {
+        let _ = a;
+        state.lock().unwrap().open_output_requests.len() >= 5
+    });
+    assert!(!state.lock().unwrap().open_output_requests[4].keep_alive);
+
+    let shapes_after = run_at(&mut app, vec![]);
+    let modal_w_after = shapes_after
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r)
+                if r.corner_radius == egui::CornerRadius::same(28) && r.rect.width() > 300.0 =>
+            {
+                Some(r.rect.width())
+            }
+            _ => None,
+        })
+        .next_back()
+        .expect("missing routing modal_frame after toggle");
+    assert!(
+        modal_w_after <= 480.0 && (modal_w_after - modal_w_before).abs() <= 4.0,
+        "routing modal width drifted unexpectedly after Keep Output Awake toggle: {modal_w_before} -> {modal_w_after}"
+    );
 }

@@ -81,6 +81,7 @@ struct MockControls {
     passthrough_volume: f32,
     passthrough_configure_calls: Vec<InputPassthroughConfig>,
     passthrough_async_error: Option<String>,
+    open_output_requests: Vec<OutputConfigRequest>,
 }
 
 #[derive(Clone)]
@@ -129,7 +130,8 @@ impl AudioBackend for MockBackend {
     }
 
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
-        let guard = self.controls.lock().unwrap();
+        let mut guard = self.controls.lock().unwrap();
+        guard.open_output_requests.push(request.clone());
         self.active_outputs.clear();
 
         let requested = request
@@ -822,6 +824,7 @@ fn passthrough_lifecycle_reattaches_on_configure_outputs_and_reports_async_error
             primary: Some("Headphones".to_string()),
             extras: vec![],
             buffer_frames: None,
+            ..Default::default()
         }))
         .unwrap();
     let reattach_evs = recv_until(&engine, |ev| {
@@ -1100,4 +1103,99 @@ fn background_device_poll_ignores_transient_enumeration_errors() {
             .any(|ev| matches!(ev, AudioEvent::PlaybackError { .. })),
         "background polling must ignore transient enumeration errors, got: {events:?}"
     );
+}
+
+#[test]
+fn issue1_keep_alive_forwarded_on_startup_preserved_across_select_and_silence_and_toggled() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers", "Headphones"]);
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("Speakers".to_string()),
+            keep_alive: true,
+            ..Default::default()
+        },
+    );
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+
+    {
+        let guard = controls.lock().unwrap();
+        assert_eq!(guard.open_output_requests.len(), 1);
+        assert!(guard.open_output_requests[0].keep_alive);
+    }
+
+    // Play a slot and SilenceAll: active slot stops, and keep_alive stays true in last_output_request.
+    engine
+        .send(AudioCommand::Play {
+            slot_id: "s1".to_string(),
+            path: PathBuf::from("tone.wav"),
+            volume: 1.0,
+            looped: true,
+        })
+        .unwrap();
+    let _ = recv_until(
+        &engine,
+        |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s1"),
+    );
+
+    engine.send(AudioCommand::SilenceAll).unwrap();
+    let _ = recv_until(
+        &engine,
+        |ev| matches!(ev, AudioEvent::PlaybackStopped { slot_id } if slot_id == "s1"),
+    );
+    assert!(controls.lock().unwrap().players[0].1.snapshot().stopped);
+
+    // SelectOutputDevice must preserve keep_alive: true.
+    engine
+        .send(AudioCommand::SelectOutputDevice {
+            device_name: Some("Headphones".to_string()),
+        })
+        .unwrap();
+    let _ = recv_until(&engine, |ev| {
+        matches!(
+            ev,
+            AudioEvent::OutputDeviceChanged {
+                active: Some(dev),
+                ..
+            } if dev == "Headphones"
+        )
+    });
+    {
+        let guard = controls.lock().unwrap();
+        assert_eq!(guard.open_output_requests.len(), 2);
+        assert_eq!(
+            guard.open_output_requests[1].primary.as_deref(),
+            Some("Headphones")
+        );
+        assert!(guard.open_output_requests[1].keep_alive);
+    }
+
+    // ConfigureOutputs toggles keep_alive cleanly to false and back to true.
+    engine
+        .send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
+            primary: Some("Headphones".to_string()),
+            extras: Vec::new(),
+            buffer_frames: None,
+            keep_alive: false,
+        }))
+        .unwrap();
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::OutputDeviceChanged { .. })
+    });
+    assert!(!controls.lock().unwrap().open_output_requests[2].keep_alive);
+
+    engine
+        .send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
+            primary: Some("Headphones".to_string()),
+            extras: Vec::new(),
+            buffer_frames: None,
+            keep_alive: true,
+        }))
+        .unwrap();
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::OutputDeviceChanged { .. })
+    });
+    assert!(controls.lock().unwrap().open_output_requests[3].keep_alive);
 }

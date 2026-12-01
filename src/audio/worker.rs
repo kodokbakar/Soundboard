@@ -45,6 +45,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                 primary: initial_audio.output_device.clone(),
                 extras: initial_audio.extra_output_devices.clone(),
                 buffer_frames: initial_audio.output_buffer_frames,
+                keep_alive: initial_audio.keep_alive,
             },
             last_passthrough_config: initial_audio.passthrough.clone(),
             passthrough_active: false,
@@ -67,6 +68,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                 primary: initial_audio.output_device,
                 extras: initial_audio.extra_output_devices,
                 buffer_frames: initial_audio.output_buffer_frames,
+                keep_alive: initial_audio.keep_alive,
             },
             event_tx,
         );
@@ -433,6 +435,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                     primary: device_name,
                     extras: self.last_output_request.extras.clone(),
                     buffer_frames: self.last_output_request.buffer_frames,
+                    keep_alive: self.last_output_request.keep_alive,
                 };
                 self.configure_outputs(req, event_tx);
             }

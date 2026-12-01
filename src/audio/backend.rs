@@ -1,8 +1,10 @@
 use std::fs::File;
 use std::io::BufReader;
+use std::num::NonZero;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cpal::Sample;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -15,6 +17,65 @@ use super::protocol::{AudioBackend, OutputConfigRequest, OutputOpenResult, Passt
 
 const DEFAULT_PASSTHROUGH_RING_FRAMES: usize = 4096;
 const DEFAULT_PASSTHROUGH_MAX_BUFFERED_FRAMES: usize = 2048;
+const KEEP_ALIVE_AMPLITUDE: f32 = 0.0005;
+
+pub(crate) struct KeepAliveSource {
+    channels: NonZero<u16>,
+    sample_rate: NonZero<u32>,
+    frames_per_half_cycle: u32,
+    frame_in_half_cycle: u32,
+    channel_in_frame: u16,
+    sign: f32,
+}
+
+impl KeepAliveSource {
+    pub(crate) fn new(channels: NonZero<u16>, sample_rate: NonZero<u32>) -> Self {
+        Self {
+            channels,
+            sample_rate,
+            frames_per_half_cycle: (sample_rate.get() / 40).max(1),
+            frame_in_half_cycle: 0,
+            channel_in_frame: 0,
+            sign: 1.0,
+        }
+    }
+}
+
+impl Iterator for KeepAliveSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.sign * KEEP_ALIVE_AMPLITUDE;
+        self.channel_in_frame += 1;
+        if self.channel_in_frame >= self.channels.get() {
+            self.channel_in_frame = 0;
+            self.frame_in_half_cycle += 1;
+            if self.frame_in_half_cycle >= self.frames_per_half_cycle {
+                self.frame_in_half_cycle = 0;
+                self.sign = -self.sign;
+            }
+        }
+        Some(sample)
+    }
+}
+
+impl Source for KeepAliveSource {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
 
 pub struct CpalRodioBackend {
     host: cpal::Host,
@@ -296,6 +357,14 @@ impl AudioBackend for CpalRodioBackend {
                 Err(err) => {
                     warnings.push(format!("extra output '{trimmed}' skipped: {err}"));
                 }
+            }
+        }
+
+        if request.keep_alive {
+            for (_, sink) in &self.playback_sinks {
+                let cfg = sink.config();
+                sink.mixer()
+                    .add(KeepAliveSource::new(cfg.channel_count(), cfg.sample_rate()));
             }
         }
 
@@ -759,5 +828,37 @@ mod tests {
         let valid = dir.path.join("valid.wav");
         fs::write(&valid, minimal_pcm_wav_bytes()).unwrap();
         assert!(open_audio_decoder(&valid).is_ok());
+    }
+
+    #[test]
+    fn keep_alive_source_emits_bounded_nonzero_alternating_signal() {
+        use std::num::NonZero;
+
+        use rodio::Source;
+
+        use super::{KEEP_ALIVE_AMPLITUDE, KeepAliveSource};
+
+        let channels = NonZero::new(2).unwrap();
+        let sample_rate = NonZero::new(48_000).unwrap();
+        let mut src = KeepAliveSource::new(channels, sample_rate);
+
+        assert_eq!(src.channels(), channels);
+        assert_eq!(src.sample_rate(), sample_rate);
+        assert_eq!(src.current_span_len(), None);
+        assert_eq!(src.total_duration(), None);
+
+        // One full cycle at 20 Hz / 48 kHz = 2400 frames = 4800 interleaved stereo samples.
+        let half_cycle_samples = 1200 * 2;
+        let samples: Vec<f32> = (&mut src).take(half_cycle_samples * 2).collect();
+        assert_eq!(samples.len(), half_cycle_samples * 2);
+
+        for &s in &samples[..half_cycle_samples] {
+            assert!((s - KEEP_ALIVE_AMPLITUDE).abs() < f32::EPSILON);
+            assert!(s.abs() > 0.0 && s.abs() <= KEEP_ALIVE_AMPLITUDE);
+        }
+        for &s in &samples[half_cycle_samples..] {
+            assert!((s + KEEP_ALIVE_AMPLITUDE).abs() < f32::EPSILON);
+            assert!(s.abs() > 0.0 && s.abs() <= KEEP_ALIVE_AMPLITUDE);
+        }
     }
 }
