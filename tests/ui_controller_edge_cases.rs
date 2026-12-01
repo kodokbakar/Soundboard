@@ -3265,7 +3265,7 @@ fn v1_0_1_app_icon_decodes_and_populates_native_viewport() {
 }
 
 #[test]
-fn v1_0_1_brand_symbol_renders_in_topbar_and_empty_state_across_themes() {
+fn v1_0_1_brand_symbol_renders_in_empty_state_and_not_top_bar() {
     use soundboard_kb::model::ThemeMode;
 
     for theme in [ThemeMode::Light, ThemeMode::Dark] {
@@ -3334,8 +3334,8 @@ fn v1_0_1_brand_symbol_renders_in_topbar_and_empty_state_across_themes() {
                 }
 
                 assert_eq!(
-                    topbar_pad_rects, 3,
-                    "expected 3 top-bar brand symbol pads in {theme:?} {w}x{h} (has_pages={has_pages})"
+                    topbar_pad_rects, 0,
+                    "expected no top-bar brand symbol pads in {theme:?} {w}x{h} (has_pages={has_pages})"
                 );
                 if !has_pages {
                     if w >= 800.0 && h >= 600.0 {

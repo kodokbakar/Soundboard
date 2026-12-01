@@ -27,7 +27,7 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - **Phase 7 — Stability Hardening & `v1.0.0` Release (`DONE`)**
   - Audio hot-unplug/replug and corrupt/missing file resilience verified, manual QA matrix added (`docs/QA_MATRIX.md`), and `v1.0.0` user/build guide published in `README.md`.
 - **v1.0.1 — Logo & Brand Asset Integration (`DONE`)**
-  - Embedded `assets/soundboard-app.ico` + `VERSIONINFO` (`1.0.1.0`) via zero-dependency `build.rs`, wired `assets/icon-192.png` into `ViewportBuilder::with_icon`, rendered `paint_brand_symbol` in the Top App Bar and empty-state card, and updated `README.md` / `DESIGN.md`.
+  - Embedded `assets/soundboard-app.ico` + `VERSIONINFO` (`1.0.1.0`) via zero-dependency `build.rs`, wired `assets/icon-192.png` into `ViewportBuilder::with_icon`, rendered `paint_brand_symbol` in the empty-state card, and updated `README.md` / `DESIGN.md`.
 
 ---
 

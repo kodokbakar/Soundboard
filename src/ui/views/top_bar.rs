@@ -56,13 +56,6 @@ impl SoundboardApp {
     }
 
     fn render_top_bar_left(&mut self, ui: &mut egui::Ui, palette: &M3Palette) {
-        let (badge_rect, badge_resp) =
-            ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
-        if ui.is_rect_visible(badge_rect) {
-            icons::paint_brand_symbol(ui.painter(), badge_rect, palette);
-        }
-        badge_resp.on_hover_text(concat!("Soundboard v", env!("CARGO_PKG_VERSION")));
-
         let any_playing = !self.playing_slots.is_empty();
         let silence_stroke = if any_playing {
             egui::Stroke::new(1.0, palette.error)
