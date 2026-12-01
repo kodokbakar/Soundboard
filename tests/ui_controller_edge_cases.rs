@@ -3507,3 +3507,90 @@ fn issue1_keep_alive_controller_persistence_import_and_headless_routing_toggle()
         "routing modal width drifted unexpectedly after Keep Output Awake toggle: {modal_w_before} -> {modal_w_after}"
     );
 }
+
+#[test]
+fn issue1_routing_close_footer_pinned_and_keep_alive_across_viewports() {
+    for (vw, vh) in [(1024.0_f32, 720.0_f32), (320.0_f32, 240.0_f32)] {
+        let dir = TempDirGuard::new(&format!("issue1-routing-{vw}x{vh}"));
+        let cfg_path = dir.path.join("config.json");
+        let (backend, _state) = MockBackend::new(vec!["Speakers", "Headphones"]);
+        let engine =
+            AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+        let mut app =
+            SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+        poll_until(&mut app, |a| a.devices_loaded);
+        app.routing_window_open = true;
+
+        let ctx = egui::Context::default();
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(vw, vh));
+        let run_at = |app: &mut SoundboardApp,
+                      events: Vec<egui::Event>|
+         -> Vec<egui::epaint::ClippedShape> {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut out.shapes)
+        };
+
+        let _ = run_at(&mut app, vec![]);
+        let shapes = run_at(&mut app, vec![]);
+
+        let keep_alive_found = shapes.iter().any(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) => t.galley.text() == "Keep Output Awake",
+            _ => false,
+        });
+        assert!(
+            keep_alive_found,
+            "missing 'Keep Output Awake' in routing window at {vw}x{vh}"
+        );
+
+        let (close_rect, close_clip) = shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == "Close" => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), cs.clip_rect))
+                }
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("missing pinned 'Close' footer at {vw}x{vh}"));
+
+        assert!(
+            close_rect.left() >= 0.0
+                && close_rect.right() <= vw
+                && close_rect.top() >= 0.0
+                && close_rect.bottom() <= vh,
+            "Close footer out of viewport bounds at {vw}x{vh}: {close_rect:?}"
+        );
+        assert!(
+            close_clip.contains(close_rect.center()),
+            "Close footer clipped at {vw}x{vh}: rect={close_rect:?}, clip={close_clip:?}"
+        );
+
+        let close_pos = close_rect.center();
+        for pressed in [true, false] {
+            let _ = run_at(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(close_pos),
+                    egui::Event::PointerButton {
+                        pos: close_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(
+            !app.routing_window_open,
+            "clicking pinned Close footer should close routing window at {vw}x{vh}"
+        );
+    }
+}
