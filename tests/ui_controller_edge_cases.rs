@@ -3759,3 +3759,150 @@ fn qa3_1_mic_live_muted_top_bar_toggle_and_routing_modal_sync() {
         "top bar should return to 'Mic: Live' after unmuting"
     );
 }
+
+#[test]
+fn issue_2_build_native_options_selects_glow_renderer_with_preferred_hw_accel() {
+    let opts = soundboard_kb::ui::build_native_options(None);
+    assert_eq!(opts.renderer, eframe::Renderer::Glow);
+    assert!(opts.glow_options.vsync);
+    assert_eq!(
+        opts.glow_options.hardware_acceleration,
+        eframe::egui_glow::HardwareAcceleration::Preferred
+    );
+}
+
+#[test]
+fn issue_3_idle_ui_schedules_zero_periodic_repaints_even_with_active_hotkeys_playing_or_passthrough()
+ {
+    let dir = TempDirGuard::new("issue3-zero-idle-repaint");
+    let cfg_path = dir.path.join("config.json");
+    let (backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+
+    // Register an active global hotkey, plus simulate playing, passthrough, and !devices_loaded.
+    app.set_hotkey_backend(Box::new(TestHotkeyBackend::default()));
+    app.set_silence_hotkey(Some("F10"))
+        .expect("set silence hotkey");
+    assert!(app.hotkey_registry.has_active_global_hotkeys());
+
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let run_idle_frame = |app: &mut SoundboardApp| -> Duration {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    };
+
+    // Warm up frames so egui layout/animations settle, then force idle flags.
+    let _ = run_idle_frame(&mut app);
+    let _ = run_idle_frame(&mut app);
+
+    app.playing_slots.insert(slot_id);
+    app.passthrough_active = true;
+    app.devices_loaded = false;
+    assert!(!app.playing_slots.is_empty());
+    assert!(app.passthrough_active);
+    assert!(app.audio.is_some() && !app.devices_loaded);
+    assert!(app.hotkey_registry.has_active_global_hotkeys());
+
+    // Run a frame to clear any one-shot state, then assert steady-state idle schedules no repaints.
+    let _ = run_idle_frame(&mut app);
+    let delay = run_idle_frame(&mut app);
+    assert_eq!(
+        delay,
+        Duration::MAX,
+        "idle UI must not schedule periodic repaints (got {delay:?})"
+    );
+    assert!(
+        !ctx.has_requested_repaint(),
+        "ctx.has_requested_repaint() must be false at idle"
+    );
+
+    // Trigger window_geometry_dirty: schedules <= 250ms debounce repaint, then returns to Duration::MAX after flush.
+    app.update_window_geometry_from_viewport(Some(screen), Some(screen), false, false);
+    let dirty_delay = run_idle_frame(&mut app);
+    assert!(
+        dirty_delay <= Duration::from_millis(250),
+        "window_geometry_dirty should schedule <= 250ms repaint, got {dirty_delay:?}"
+    );
+
+    app.flush_window_geometry_if_needed(true);
+    let clean_delay = run_idle_frame(&mut app);
+    assert_eq!(
+        clean_delay,
+        Duration::MAX,
+        "after flushing window geometry, repaint_delay must return to Duration::MAX"
+    );
+}
+
+#[test]
+fn issue_3_attach_egui_ctx_wakes_ui_on_audio_event() {
+    let dir = TempDirGuard::new("issue3-attach-ctx-wake");
+    let cfg_path = dir.path.join("config.json");
+    let sound_path = dir.path.join("horn.wav");
+    fs::write(&sound_path, b"fake").expect("write sound file");
+
+    let (backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path);
+    let slot_id = app.config.pages[p0].slots[0].id.clone();
+
+    let ctx = egui::Context::default();
+    app.attach_egui_ctx(ctx.clone());
+    assert!(
+        ctx.has_requested_repaint(),
+        "attach_egui_ctx must request an initial repaint to drain early startup events"
+    );
+
+    // Wait for startup DevicesUpdated and run frames until UI is completely idle.
+    poll_until(&mut app, |a| a.devices_loaded);
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+    }
+    assert!(!ctx.has_requested_repaint());
+
+    // Play a slot: background AudioEngine emits PlaybackStarted, which must wake egui::Context.
+    app.play_slot(&slot_id);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !ctx.has_requested_repaint() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        ctx.has_requested_repaint(),
+        "AudioEvent::PlaybackStarted from background worker must wake egui::Context"
+    );
+
+    // Next frame drains the event and updates playing_slots.
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+    assert!(app.playing_slots.contains(&slot_id));
+}

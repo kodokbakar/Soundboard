@@ -267,6 +267,14 @@ impl AudioBackend for CpalRodioBackend {
         Ok(devices.map(|device| device.to_string()).collect())
     }
 
+    fn default_output_device_name(&self) -> Option<String> {
+        self.host.default_output_device().map(|d| d.to_string())
+    }
+
+    fn default_input_device_name(&self) -> Option<String> {
+        self.host.default_input_device().map(|d| d.to_string())
+    }
+
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
         // Drop previous sinks before opening new streams.
         self.stop_passthrough_internal();

@@ -1,6 +1,8 @@
 mod backend;
 mod passthrough;
 mod protocol;
+#[cfg(target_os = "windows")]
+mod windows_notify;
 mod worker;
 
 pub use backend::CpalRodioBackend;
@@ -94,6 +96,10 @@ mod tests {
     struct FakeBackendControls {
         devices: Vec<String>,
         input_devices: Vec<String>,
+        default_output_device: Option<String>,
+        default_input_device: Option<String>,
+        list_output_calls: usize,
+        list_input_calls: usize,
         fail_list_devices: bool,
         fail_open_devices: Vec<String>,
         fail_paths: Vec<PathBuf>,
@@ -133,7 +139,8 @@ mod tests {
         type Player = FakePlayer;
 
         fn list_output_devices(&self) -> Result<Vec<String>, String> {
-            let guard = self.controls.lock().unwrap();
+            let mut guard = self.controls.lock().unwrap();
+            guard.list_output_calls += 1;
             if guard.fail_list_devices {
                 Err("simulated device enumeration failure".to_string())
             } else {
@@ -142,12 +149,21 @@ mod tests {
         }
 
         fn list_input_devices(&self) -> Result<Vec<String>, String> {
-            let guard = self.controls.lock().unwrap();
+            let mut guard = self.controls.lock().unwrap();
+            guard.list_input_calls += 1;
             if guard.fail_list_devices {
                 Err("simulated input enumeration failure".to_string())
             } else {
                 Ok(guard.input_devices.clone())
             }
+        }
+
+        fn default_output_device_name(&self) -> Option<String> {
+            self.controls.lock().unwrap().default_output_device.clone()
+        }
+
+        fn default_input_device_name(&self) -> Option<String> {
+            self.controls.lock().unwrap().default_input_device.clone()
         }
 
         fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
@@ -181,11 +197,18 @@ mod tests {
             }
 
             if primary_active.is_none() {
-                primary_active = guard
-                    .devices
-                    .iter()
-                    .find(|d| !guard.fail_open_devices.contains(d))
-                    .cloned();
+                if let Some(def) = guard.default_output_device.as_ref()
+                    && find_matching_device_index(&guard.devices, def).is_some()
+                    && !guard.fail_open_devices.contains(def)
+                {
+                    primary_active = Some(def.clone());
+                } else {
+                    primary_active = guard
+                        .devices
+                        .iter()
+                        .find(|d| !guard.fail_open_devices.contains(d))
+                        .cloned();
+                }
             }
 
             let Some(primary_name) = primary_active else {
@@ -281,6 +304,7 @@ mod tests {
             let input = config
                 .input_device
                 .clone()
+                .or_else(|| guard.default_input_device.clone())
                 .or_else(|| guard.input_devices.first().cloned());
             guard.passthrough_active = true;
             PassthroughOpenResult {
@@ -701,5 +725,170 @@ mod tests {
         // Stop ends iterator
         stopped.store(true, Ordering::Release);
         assert_eq!(src.next(), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn os_notifications_idle_worker_does_not_poll_devices() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        let engine = AudioEngine::spawn_with_backend_os_notify_for_test(
+            move || backend,
+            AudioRoutingConfig::default(),
+        );
+        let _ = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        {
+            let guard = controls.lock().unwrap();
+            assert_eq!(guard.list_output_calls, 1);
+            assert_eq!(guard.list_input_calls, 1);
+        }
+
+        // Wait longer than the 400ms fallback polling interval; zero extra calls should occur.
+        thread::sleep(Duration::from_millis(550));
+
+        let guard = controls.lock().unwrap();
+        assert_eq!(guard.list_output_calls, 1);
+        assert_eq!(guard.list_input_calls, 1);
+    }
+
+    #[test]
+    fn os_device_changed_reconciles_fallback_recovery_and_ignores_transient_errors() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                output_device: Some("Headphones".to_string()),
+                ..Default::default()
+            },
+        );
+        let _ = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        // Remove Headphones -> OsDeviceChanged triggers fallback to Speakers.
+        controls.lock().unwrap().devices = vec!["Speakers".to_string()];
+        engine.send(AudioCommand::OsDeviceChanged).unwrap();
+        let fallback_evs = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(fallback_evs.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::OutputDeviceChanged {
+                active: Some(act),
+                ..
+            } if act == "Speakers"
+        )));
+
+        // Transient enumeration failure during OsDeviceChanged is ignored cleanly.
+        controls.lock().unwrap().fail_list_devices = true;
+        engine.send(AudioCommand::OsDeviceChanged).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(
+            engine.try_recv_event().is_none(),
+            "transient enumeration error on OsDeviceChanged should not emit events"
+        );
+
+        // Restore Headphones -> OsDeviceChanged recovers to Headphones.
+        {
+            let mut guard = controls.lock().unwrap();
+            guard.fail_list_devices = false;
+            guard.devices = vec!["Speakers".to_string(), "Headphones".to_string()];
+        }
+        engine.send(AudioCommand::OsDeviceChanged).unwrap();
+        let recovery_evs = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(recovery_evs.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::OutputDeviceChanged {
+                active: Some(act),
+                ..
+            } if act == "Headphones"
+        )));
+    }
+
+    #[test]
+    fn os_device_changed_switches_system_default_but_keeps_explicit_device() {
+        // Case 1: System Default (output_device = None, passthrough.input_device = None)
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        {
+            let mut guard = controls.lock().unwrap();
+            guard.input_devices = vec!["Mic A".to_string(), "Mic B".to_string()];
+            guard.default_output_device = Some("Speakers".to_string());
+            guard.default_input_device = Some("Mic A".to_string());
+        }
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                output_device: None,
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    input_device: None,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let _ = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        // Switch system defaults without changing device lists.
+        {
+            let mut guard = controls.lock().unwrap();
+            guard.default_output_device = Some("Headphones".to_string());
+            guard.default_input_device = Some("Mic B".to_string());
+        }
+        engine.send(AudioCommand::OsDeviceChanged).unwrap();
+        let switch_evs = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(switch_evs.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::OutputDeviceChanged {
+                active: Some(act),
+                ..
+            } if act == "Headphones"
+        )));
+        assert!(switch_evs.iter().any(|ev| matches!(
+            ev,
+            AudioEvent::PassthroughStatusChanged {
+                active: true,
+                active_input_device: Some(in_dev),
+                ..
+            } if in_dev == "Mic B"
+        )));
+        drop(engine);
+
+        // Case 2: Explicit output device does not switch when OS default changes.
+        let (backend2, controls2) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        controls2.lock().unwrap().default_output_device = Some("Speakers".to_string());
+        let engine2 = AudioEngine::spawn_with_backend(
+            move || backend2,
+            AudioRoutingConfig {
+                output_device: Some("Speakers".to_string()),
+                ..Default::default()
+            },
+        );
+        let _ = recv_until(&engine2, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        let initial_opens = controls2.lock().unwrap().open_calls.len();
+
+        controls2.lock().unwrap().default_output_device = Some("Headphones".to_string());
+        engine2.send(AudioCommand::OsDeviceChanged).unwrap();
+        engine2.send(AudioCommand::RefreshDevices).unwrap();
+        let evs2 = recv_until(&engine2, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(
+            !evs2
+                .iter()
+                .any(|ev| matches!(ev, AudioEvent::OutputDeviceChanged { .. })),
+            "explicit device should not reconfigure when OS default changes"
+        );
+        assert_eq!(controls2.lock().unwrap().open_calls.len(), initial_opens);
     }
 }
