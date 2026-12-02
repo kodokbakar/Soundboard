@@ -1199,3 +1199,63 @@ fn issue1_keep_alive_forwarded_on_startup_preserved_across_select_and_silence_an
     });
     assert!(controls.lock().unwrap().open_output_requests[3].keep_alive);
 }
+
+#[test]
+fn qa3_1_passthrough_async_error_stops_backend_stream_and_clears_active_state() {
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(
+        move || backend,
+        AudioRoutingConfig {
+            output_device: Some("Speakers".to_string()),
+            passthrough: InputPassthroughConfig {
+                enabled: true,
+                muted: false,
+                input_device: Some("Default Mic".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let init_evs = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+    assert!(init_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::PassthroughStatusChanged {
+            active: true,
+            error: None,
+            ..
+        }
+    )));
+    assert!(controls.lock().unwrap().passthrough_active);
+
+    // Simulate an async passthrough stream error arriving from the backend.
+    controls.lock().unwrap().passthrough_async_error =
+        Some("input passthrough stream error: A buffer underrun or overrun occurred.".to_string());
+
+    let err_evs = recv_until(&engine, |ev| {
+        matches!(
+            ev,
+            AudioEvent::PassthroughStatusChanged {
+                active: false,
+                error: Some(_),
+                ..
+            }
+        )
+    });
+    assert!(err_evs.iter().any(|ev| matches!(
+        ev,
+        AudioEvent::PassthroughStatusChanged {
+            active: false,
+            error: Some(msg),
+            ..
+        } if msg.contains("A buffer underrun or overrun occurred.")
+    )));
+
+    // When the worker reports passthrough active: false due to an async error, it must also
+    // stop/disable the backend passthrough stream rather than leaving it running in the background.
+    assert!(
+        !controls.lock().unwrap().passthrough_active,
+        "backend passthrough stream remained active after worker emitted active=false"
+    );
+}
