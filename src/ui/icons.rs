@@ -60,11 +60,18 @@ fn stroke_polyline(
     closed: bool,
     stroke: egui::Stroke,
 ) {
-    let mapped: Vec<egui::Pos2> = pts.iter().map(|&(x, y)| map_pt(rect, x, y)).collect();
-    if closed {
-        painter.add(egui::Shape::closed_line(mapped, stroke));
-    } else {
-        painter.add(egui::Shape::line(mapped, stroke));
+    let Some(&(fx, fy)) = pts.first() else {
+        return;
+    };
+    let first = map_pt(rect, fx, fy);
+    let mut prev = first;
+    for &(x, y) in &pts[1..] {
+        let next = map_pt(rect, x, y);
+        painter.line_segment([prev, next], stroke);
+        prev = next;
+    }
+    if closed && pts.len() > 2 {
+        painter.line_segment([prev, first], stroke);
     }
 }
 

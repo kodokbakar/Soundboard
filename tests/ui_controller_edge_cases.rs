@@ -3906,3 +3906,276 @@ fn issue_3_attach_egui_ctx_wakes_ui_on_audio_event() {
     out.textures_delta.clear();
     assert!(app.playing_slots.contains(&slot_id));
 }
+
+#[test]
+fn issue_5_missing_slot_ids_cache_syncs_across_mutations() {
+    let dir = TempDirGuard::new("issue5-cache-sync");
+    let existing = dir.path.join("existing.wav");
+    fs::write(&existing, b"RIFF").unwrap();
+    let missing = dir.path.join("missing.wav");
+
+    let mut config = AppConfig::default();
+    let mut page = Page::new("page-1", "Main");
+    let mut slot = SoundSlot::new("slot-1", "Missing");
+    slot.audio_path = Some(missing.clone());
+    slot.position = Some(0);
+    page.slots.push(slot);
+    config.pages.push(page);
+
+    let mut app = SoundboardApp::with_parts(config, None, None, None);
+    assert!(app.missing_slot_ids.contains("slot-1"));
+    assert_eq!(app.missing_audio_slots.len(), 1);
+
+    // Relink clears slot-1 from missing_slot_ids.
+    app.relink_slot_audio("slot-1", existing.clone())
+        .expect("relink existing file");
+    assert!(!app.missing_slot_ids.contains("slot-1"));
+    assert!(app.missing_audio_slots.is_empty());
+
+    // Assign missing file to cell 1 -> tracked in missing_slot_ids.
+    app.assign_audio_file_to_cell(0, 1, missing.clone());
+    let slot_2 = app.config.pages[0]
+        .slots
+        .iter()
+        .find(|s| s.position == Some(1))
+        .expect("slot at cell 1")
+        .id
+        .clone();
+    assert!(app.missing_slot_ids.contains(&slot_2));
+
+    // save_slot_editor with existing file removes slot_2 from missing_slot_ids.
+    app.open_slot_editor(0, 1);
+    app.slot_editor.as_mut().unwrap().audio_path_text = existing.to_string_lossy().into_owned();
+    app.save_slot_editor().expect("save slot editor");
+    assert!(!app.missing_slot_ids.contains(&slot_2));
+
+    // Assign missing file to cell 2, then clear_slot_at removes it from missing_slot_ids.
+    app.assign_audio_file_to_cell(0, 2, missing.clone());
+    let slot_3 = app.config.pages[0]
+        .slots
+        .iter()
+        .find(|s| s.position == Some(2))
+        .expect("slot at cell 2")
+        .id
+        .clone();
+    assert!(app.missing_slot_ids.contains(&slot_3));
+    app.clear_slot_at(0, 2);
+    assert!(!app.missing_slot_ids.contains(&slot_3));
+
+    // Adding a page with a missing slot and then removing the page clears missing_slot_ids.
+    let p1 = app.add_page(Some("SFX"));
+    app.assign_audio_file_to_cell(p1, 0, missing);
+    let slot_4 = app.config.pages[p1].slots[0].id.clone();
+    assert!(app.missing_slot_ids.contains(&slot_4));
+    app.remove_page(p1);
+    assert!(!app.missing_slot_ids.contains(&slot_4));
+
+    // play_slot with audio: None does not panic.
+    app.play_slot("slot-1");
+    assert!(app.audio_error.is_none());
+}
+
+#[test]
+fn issue_5_grid_uses_cached_missing_state_and_refreshes_on_playback_error() {
+    let dir = TempDirGuard::new("issue5-playback-error");
+    let sound_a = dir.path.join("deleted_later.wav");
+    let sound_b = dir.path.join("existing_fail.wav");
+    fs::write(&sound_a, b"RIFF").unwrap();
+    fs::write(&sound_b, b"RIFF").unwrap();
+
+    let (backend, backend_state) = MockBackend::new(vec!["Speakers"]);
+    {
+        let mut guard = backend_state.lock().unwrap();
+        guard.fail_paths.push(sound_a.clone());
+        guard.fail_paths.push(sound_b.clone());
+    }
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_a.clone());
+    app.assign_audio_file_to_cell(p0, 1, sound_b.clone());
+    let slot_a = app.config.pages[p0].slots[0].id.clone();
+    let slot_b = app.config.pages[p0].slots[1].id.clone();
+
+    poll_until(&mut app, |a| a.devices_loaded);
+    assert!(app.missing_slot_ids.is_empty());
+
+    // Delete sound_a on disk after initial load.
+    fs::remove_file(&sound_a).unwrap();
+
+    // Rendering a frame must NOT stat the filesystem or mutate missing_slot_ids.
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+    assert!(
+        app.missing_slot_ids.is_empty(),
+        "rendering must not run per-frame is_file() checks"
+    );
+    let has_text = |out: &egui::FullOutput, needle: &str| {
+        out.shapes.iter().any(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == needle
+            )
+        })
+    };
+    assert!(!has_text(&out, "MISSING"));
+    assert!(!has_text(&out, "RELINK"));
+
+    // PlaybackError on an existing file must NOT mark it missing.
+    app.play_slot(&slot_b);
+    poll_until(&mut app, |a| a.audio_error.is_some());
+    assert!(!app.missing_slot_ids.contains(&slot_b));
+    assert!(app.missing_audio_slots.is_empty());
+
+    // PlaybackError on the deleted file must refresh missing_slot_ids + missing_audio_slots.
+    app.audio_error = None;
+    app.play_slot(&slot_a);
+    poll_until(&mut app, |a| a.missing_slot_ids.contains(&slot_a));
+    assert!(app.missing_slot_ids.contains(&slot_a));
+    assert!(app.missing_audio_slots.iter().any(|m| m.slot_id == slot_a));
+
+    // Subsequent frame renders MISSING and RELINK badges from the updated cache.
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out2.textures_delta.clear();
+    assert!(has_text(&out2, "MISSING"));
+    assert!(has_text(&out2, "RELINK"));
+}
+
+#[test]
+fn issue_6_theme_cache_reuses_style_arc_on_steady_frames_and_invalidates_on_changes() {
+    use soundboard_kb::model::ThemeMode;
+
+    let dark_panel_fill = egui::Color32::from_rgb(0x0E, 0x15, 0x14);
+    let light_panel_fill = egui::Color32::from_rgb(0xF4, 0xFB, 0xF9);
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_theme_frame =
+        |ctx: &egui::Context, app: &mut SoundboardApp, system_theme: Option<egui::Theme>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    system_theme,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+    let ctx = egui::Context::default();
+    let mut app = SoundboardApp::default();
+
+    // Dark mode: first frame styles context; steady frame reuses exact Style Arc.
+    app.set_theme_mode(ThemeMode::Dark);
+    run_theme_frame(&ctx, &mut app, None);
+    let dark_style_1 = ctx.style_of(egui::Theme::Dark);
+    assert_eq!(dark_style_1.visuals.panel_fill, dark_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, None);
+    let dark_style_2 = ctx.style_of(egui::Theme::Dark);
+    assert!(Arc::ptr_eq(&dark_style_1, &dark_style_2));
+
+    // Light mode: switching updates style immediately; steady frame reuses exact Style Arc.
+    app.set_theme_mode(ThemeMode::Light);
+    run_theme_frame(&ctx, &mut app, None);
+    let light_style_1 = ctx.style_of(egui::Theme::Light);
+    assert_eq!(light_style_1.visuals.panel_fill, light_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, None);
+    let light_style_2 = ctx.style_of(egui::Theme::Light);
+    assert!(Arc::ptr_eq(&light_style_1, &light_style_2));
+
+    // System mode: steady frames reuse Style Arc, flipping system_theme updates immediately.
+    app.set_theme_mode(ThemeMode::System);
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Dark));
+    let sys_dark_1 = ctx.style_of(egui::Theme::Dark);
+    assert_eq!(sys_dark_1.visuals.panel_fill, dark_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Dark));
+    let sys_dark_2 = ctx.style_of(egui::Theme::Dark);
+    assert!(Arc::ptr_eq(&sys_dark_1, &sys_dark_2));
+
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Light));
+    let sys_light_1 = ctx.style_of(egui::Theme::Light);
+    assert_eq!(sys_light_1.visuals.panel_fill, light_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Light));
+    let sys_light_2 = ctx.style_of(egui::Theme::Light);
+    assert!(Arc::ptr_eq(&sys_light_1, &sys_light_2));
+
+    // Reusing the same SoundboardApp on a new egui::Context styles the new context.
+    let ctx2 = egui::Context::default();
+    run_theme_frame(&ctx2, &mut app, Some(egui::Theme::Light));
+    let ctx2_style = ctx2.style_of(egui::Theme::Light);
+    assert_eq!(ctx2_style.visuals.panel_fill, light_panel_fill);
+    assert!(!Arc::ptr_eq(&sys_light_2, &ctx2_style));
+}
+
+#[test]
+fn issue_6_headless_grid_render_with_rich_pad_states_does_not_panic() {
+    let dir = TempDirGuard::new("issue6-grid-render");
+    let sound_path = dir.path.join("horn.wav");
+    fs::write(&sound_path, b"fake").expect("write sound file");
+    let missing_path = dir.path.join("missing.wav");
+
+    let mut app = SoundboardApp::default();
+    let p0 = app.add_page(Some("Rich Grid"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path.clone());
+    app.assign_audio_file_to_cell(p0, 1, sound_path);
+    app.assign_audio_file_to_cell(p0, 2, missing_path);
+
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+    let s1_id = app.config.pages[p0].slots[1].id.clone();
+
+    app.open_slot_editor(p0, 0);
+    {
+        let ed = app.slot_editor.as_mut().unwrap();
+        ed.looped = true;
+        ed.stop_others_on_play = true;
+        ed.hotkey_text = "F1".to_string();
+        ed.local_hotkey_text = "F2".to_string();
+        ed.color = Some([250, 220, 40, 255]);
+    }
+    app.save_slot_editor().expect("save slot 0");
+
+    app.open_slot_editor(p0, 1);
+    app.slot_editor.as_mut().unwrap().trigger_slot_id = Some(s0_id.clone());
+    app.save_slot_editor().expect("save slot 1");
+
+    // Slot 3 with no audio file
+    app.open_slot_editor(p0, 3);
+    app.slot_editor.as_mut().unwrap().label = "No File Pad".to_string();
+    app.save_slot_editor().expect("save slot 3");
+
+    app.playing_slots.insert(s0_id);
+    app.playing_slots.insert(s1_id.clone());
+    app.paused_slots.insert(s1_id);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+    }
+    assert_eq!(app.config.pages[p0].slots.len(), 4);
+}

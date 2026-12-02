@@ -152,6 +152,49 @@ pub fn palette_for_mode(ctx: &egui::Context, mode: ThemeMode) -> M3Palette {
     if is_dark { DARK_PALETTE } else { LIGHT_PALETTE }
 }
 
+pub(in crate::ui) struct CachedThemeState {
+    mode: ThemeMode,
+    palette: M3Palette,
+    style: std::sync::Arc<egui::Style>,
+}
+
+pub(in crate::ui) fn apply_m3_theme_cached(
+    ctx: &egui::Context,
+    mode: ThemeMode,
+    cache: &mut Option<CachedThemeState>,
+) -> M3Palette {
+    let resolved_is_dark = match mode {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => ctx.theme() == egui::Theme::Dark,
+    };
+    let active_theme = if resolved_is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    if let Some(cached) = cache.as_ref()
+        && cached.mode == mode
+        && cached.palette.is_dark == resolved_is_dark
+        && std::sync::Arc::ptr_eq(&ctx.style_of(active_theme), &cached.style)
+    {
+        return cached.palette;
+    }
+
+    let palette = apply_m3_theme(ctx, mode);
+    let applied_theme = if palette.is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    *cache = Some(CachedThemeState {
+        mode,
+        palette,
+        style: ctx.style_of(applied_theme),
+    });
+    palette
+}
+
 pub fn apply_m3_theme(ctx: &egui::Context, mode: ThemeMode) -> M3Palette {
     let pref = match mode {
         ThemeMode::System => egui::ThemePreference::System,
