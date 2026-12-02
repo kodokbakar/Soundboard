@@ -114,6 +114,18 @@ impl SoundboardApp {
         app
     }
 
+    pub fn attach_egui_ctx(&mut self, ctx: egui::Context) {
+        if let Some(audio) = &self.audio {
+            let wake_ctx = ctx.clone();
+            audio.set_wake_callback(move || wake_ctx.request_repaint());
+        }
+        let wake_ctx = ctx.clone();
+        crate::hotkey::install_global_hotkey_waker(std::sync::Arc::new(move || {
+            wake_ctx.request_repaint();
+        }));
+        ctx.request_repaint();
+    }
+
     pub fn set_hotkey_backend(&mut self, backend: Box<dyn HotkeyBackend>) {
         self.hotkey_registry.set_backend(Some(backend));
         self.sync_hotkeys();

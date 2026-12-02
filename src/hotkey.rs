@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
@@ -8,6 +9,70 @@ use global_hotkey::{
 };
 
 use crate::model::AppConfig;
+
+type HotkeyWakeCallback = Arc<dyn Fn() + Send + Sync>;
+
+struct GlobalHotkeyBridge {
+    events: Mutex<VecDeque<GlobalHotKeyEvent>>,
+    wake: Mutex<Option<HotkeyWakeCallback>>,
+}
+
+impl GlobalHotkeyBridge {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(VecDeque::new()),
+            wake: Mutex::new(None),
+        }
+    }
+
+    fn push_event(&self, event: GlobalHotKeyEvent) {
+        let is_pressed = event.state == HotKeyState::Pressed;
+        {
+            let mut guard = self.events.lock().unwrap_or_else(|e| e.into_inner());
+            guard.push_back(event);
+        }
+        if is_pressed {
+            let cb = {
+                let guard = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+                guard.clone()
+            };
+            if let Some(cb) = cb {
+                cb();
+            }
+        }
+    }
+
+    fn drain_pressed_ids(&self) -> Vec<u32> {
+        let mut guard = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ids = Vec::new();
+        while let Some(event) = guard.pop_front() {
+            if event.state == HotKeyState::Pressed {
+                ids.push(event.id);
+            }
+        }
+        ids
+    }
+
+    fn set_wake(&self, wake: Option<HotkeyWakeCallback>) {
+        let mut guard = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = wake;
+    }
+}
+
+static GLOBAL_HOTKEY_BRIDGE: OnceLock<GlobalHotkeyBridge> = OnceLock::new();
+static HANDLER_REGISTERED: OnceLock<()> = OnceLock::new();
+
+pub fn install_global_hotkey_waker(wake: Arc<dyn Fn() + Send + Sync>) {
+    let bridge = GLOBAL_HOTKEY_BRIDGE.get_or_init(GlobalHotkeyBridge::new);
+    bridge.set_wake(Some(wake));
+    HANDLER_REGISTERED.get_or_init(|| {
+        GlobalHotKeyEvent::set_event_handler(Some(|event| {
+            if let Some(b) = GLOBAL_HOTKEY_BRIDGE.get() {
+                b.push_event(event);
+            }
+        }));
+    });
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeyAction {
@@ -54,6 +119,11 @@ impl HotkeyBackend for OsHotkeyBackend {
     }
 
     fn poll_pressed_ids(&self) -> Vec<u32> {
+        if HANDLER_REGISTERED.get().is_some()
+            && let Some(bridge) = GLOBAL_HOTKEY_BRIDGE.get()
+        {
+            return bridge.drain_pressed_ids();
+        }
         let mut ids = Vec::new();
         let receiver = GlobalHotKeyEvent::receiver();
         while let Ok(event) = receiver.try_recv() {
@@ -1112,5 +1182,64 @@ mod tests {
                 .as_deref(),
             Some("Enter")
         );
+    }
+
+    #[test]
+    fn global_hotkey_bridge_queues_pressed_ignores_released_and_drops_lock_before_wake() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let bridge = Arc::new(GlobalHotkeyBridge::new());
+        let wake_calls = Arc::new(AtomicUsize::new(0));
+        let drained_inside_wake = Arc::new(Mutex::new(Vec::new()));
+
+        let bridge_for_cb = Arc::clone(&bridge);
+        let wake_calls_cb = Arc::clone(&wake_calls);
+        let drained_cb = Arc::clone(&drained_inside_wake);
+        bridge.set_wake(Some(Arc::new(move || {
+            wake_calls_cb.fetch_add(1, Ordering::SeqCst);
+            // Calling drain_pressed_ids and set_wake inside the callback must not deadlock.
+            let ids = bridge_for_cb.drain_pressed_ids();
+            drained_cb.lock().unwrap().extend(ids);
+        })));
+
+        // Released events are queued (and discarded on drain) without invoking wake.
+        bridge.push_event(GlobalHotKeyEvent {
+            id: 10,
+            state: HotKeyState::Released,
+        });
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 0);
+
+        // Pressed event invokes wake, which drains both the queued Released(10) and Pressed(42).
+        bridge.push_event(GlobalHotKeyEvent {
+            id: 42,
+            state: HotKeyState::Pressed,
+        });
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*drained_inside_wake.lock().unwrap(), vec![42]);
+        assert!(bridge.drain_pressed_ids().is_empty());
+
+        // Replacing the waker switches to the new callback cleanly.
+        let wake_calls_2 = Arc::new(AtomicUsize::new(0));
+        let wake_calls_2_cb = Arc::clone(&wake_calls_2);
+        bridge.set_wake(Some(Arc::new(move || {
+            wake_calls_2_cb.fetch_add(1, Ordering::SeqCst);
+        })));
+
+        bridge.push_event(GlobalHotKeyEvent {
+            id: 99,
+            state: HotKeyState::Pressed,
+        });
+        assert_eq!(wake_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(wake_calls_2.load(Ordering::SeqCst), 1);
+        assert_eq!(bridge.drain_pressed_ids(), vec![99]);
+
+        // Clearing the waker disables wakeups while still queuing Pressed events.
+        bridge.set_wake(None);
+        bridge.push_event(GlobalHotKeyEvent {
+            id: 100,
+            state: HotKeyState::Pressed,
+        });
+        assert_eq!(wake_calls_2.load(Ordering::SeqCst), 1);
+        assert_eq!(bridge.drain_pressed_ids(), vec![100]);
     }
 }

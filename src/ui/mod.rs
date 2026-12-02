@@ -197,13 +197,7 @@ impl SoundboardApp {
         if !self.handle_hotkey_capture(ui.ctx()) {
             self.handle_keyboard_shortcuts(ui.ctx());
         }
-        if !self.playing_slots.is_empty()
-            || self.passthrough_active
-            || (self.audio.is_some() && !self.devices_loaded)
-            || self.hotkey_registry.has_active_global_hotkeys()
-        {
-            ui.ctx().request_repaint_after(Duration::from_millis(75));
-        } else if self.window_geometry_dirty {
+        if self.window_geometry_dirty {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
