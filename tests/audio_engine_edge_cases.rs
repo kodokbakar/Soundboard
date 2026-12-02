@@ -1259,3 +1259,79 @@ fn qa3_1_passthrough_async_error_stops_backend_stream_and_clears_active_state() 
         "backend passthrough stream remained active after worker emitted active=false"
     );
 }
+
+#[test]
+fn issue_3_audio_engine_wake_callback_fires_on_events_without_deadlock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (backend, _controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let wake_count_cb = Arc::clone(&wake_count);
+    engine.set_wake_callback(move || {
+        wake_count_cb.fetch_add(1, Ordering::SeqCst);
+    });
+
+    // 1. RefreshDevices emits DevicesUpdated and triggers wake callback.
+    let before = wake_count.load(Ordering::SeqCst);
+    engine.send(AudioCommand::RefreshDevices).unwrap();
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+    assert!(
+        wake_count.load(Ordering::SeqCst) > before,
+        "wake callback must fire on DevicesUpdated"
+    );
+
+    // 2. Play emits PlaybackStarted and triggers wake callback.
+    let before_play = wake_count.load(Ordering::SeqCst);
+    engine
+        .send(AudioCommand::Play {
+            slot_id: "s1".to_string(),
+            path: PathBuf::from("wake.wav"),
+            volume: 1.0,
+            looped: false,
+        })
+        .unwrap();
+    let _ = recv_until(
+        &engine,
+        |ev| matches!(ev, AudioEvent::PlaybackStarted { slot_id, .. } if slot_id == "s1"),
+    );
+    assert!(
+        wake_count.load(Ordering::SeqCst) > before_play,
+        "wake callback must fire on PlaybackStarted"
+    );
+
+    // 3. Stop emits PlaybackStopped and triggers wake callback.
+    let before_stop = wake_count.load(Ordering::SeqCst);
+    engine
+        .send(AudioCommand::Stop {
+            slot_id: "s1".to_string(),
+        })
+        .unwrap();
+    let _ = recv_until(
+        &engine,
+        |ev| matches!(ev, AudioEvent::PlaybackStopped { slot_id } if slot_id == "s1"),
+    );
+    assert!(
+        wake_count.load(Ordering::SeqCst) > before_stop,
+        "wake callback must fire on PlaybackStopped"
+    );
+
+    // 4. Replacing wake callback and calling try_recv_event does not deadlock.
+    let replaced_count = Arc::new(AtomicUsize::new(0));
+    let replaced_cb = Arc::clone(&replaced_count);
+    engine.set_wake_callback(move || {
+        replaced_cb.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(engine.try_recv_event().is_none());
+    engine.send(AudioCommand::RefreshDevices).unwrap();
+    let _ = recv_until(&engine, |ev| {
+        matches!(ev, AudioEvent::DevicesUpdated { .. })
+    });
+    assert!(replaced_count.load(Ordering::SeqCst) >= 1);
+}

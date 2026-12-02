@@ -9,12 +9,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Soundboard",
         options,
-        Box::new(move |_cc| {
-            Ok(Box::new(SoundboardApp::from_loaded_startup(
-                config,
-                config_path,
-                config_warning,
-            )))
+        Box::new(move |cc| {
+            let mut app = SoundboardApp::from_loaded_startup(config, config_path, config_warning);
+            app.attach_egui_ctx(cc.egui_ctx.clone());
+            Ok(Box::new(app))
         }),
     )
 }

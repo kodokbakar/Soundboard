@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,28 @@ use super::protocol::{
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(400);
+
+type WakeCallbackSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+#[derive(Clone)]
+struct EventNotifier {
+    tx: Sender<AudioEvent>,
+    wake: WakeCallbackSlot,
+}
+
+impl EventNotifier {
+    fn send(&self, event: AudioEvent) -> Result<(), mpsc::SendError<AudioEvent>> {
+        self.tx.send(event)?;
+        let cb = {
+            let guard = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+            guard.clone()
+        };
+        if let Some(cb) = cb {
+            cb();
+        }
+        Ok(())
+    }
+}
 
 struct ActiveSlot<P: AudioPlayer> {
     players: Vec<P>,
@@ -62,7 +85,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         !self.slots.is_empty() || self.passthrough_active
     }
 
-    fn initialize(&mut self, initial_audio: AudioRoutingConfig, event_tx: &Sender<AudioEvent>) {
+    fn initialize(&mut self, initial_audio: AudioRoutingConfig, event_tx: &EventNotifier) {
         self.configure_outputs(
             OutputConfigRequest {
                 primary: initial_audio.output_device,
@@ -83,7 +106,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         self.refresh_devices(event_tx, false);
     }
 
-    fn stop_all_slots(&mut self, event_tx: &Sender<AudioEvent>) {
+    fn stop_all_slots(&mut self, event_tx: &EventNotifier) {
         for (slot_id, slot) in self.slots.drain() {
             for player in slot.players {
                 player.stop();
@@ -92,7 +115,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         }
     }
 
-    fn configure_outputs(&mut self, request: OutputConfigRequest, event_tx: &Sender<AudioEvent>) {
+    fn configure_outputs(&mut self, request: OutputConfigRequest, event_tx: &EventNotifier) {
         self.stop_all_slots(event_tx);
         self.last_output_request = request.clone();
 
@@ -127,11 +150,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         }
     }
 
-    fn configure_passthrough(
-        &mut self,
-        config: InputPassthroughConfig,
-        event_tx: &Sender<AudioEvent>,
-    ) {
+    fn configure_passthrough(&mut self, config: InputPassthroughConfig, event_tx: &EventNotifier) {
         self.last_passthrough_config = config.clone();
         let result = self.backend.configure_passthrough(&config);
         self.passthrough_active = result.active;
@@ -151,7 +170,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         &mut self,
         changed_outputs: Option<&[String]>,
         changed_inputs: Option<&[String]>,
-        event_tx: &Sender<AudioEvent>,
+        event_tx: &EventNotifier,
     ) {
         let mut outputs_reconfigured = false;
 
@@ -234,7 +253,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         }
     }
 
-    fn refresh_devices(&mut self, event_tx: &Sender<AudioEvent>, reconcile: bool) {
+    fn refresh_devices(&mut self, event_tx: &EventNotifier, reconcile: bool) {
         let mut errors = Vec::new();
         let outs_res = self.backend.list_output_devices();
         let ins_res = self.backend.list_input_devices();
@@ -302,7 +321,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         });
     }
 
-    fn poll_device_changes(&mut self, event_tx: &Sender<AudioEvent>) {
+    fn poll_device_changes(&mut self, event_tx: &EventNotifier) {
         let outs_res = self.backend.list_output_devices();
         let ins_res = self.backend.list_input_devices();
 
@@ -342,7 +361,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         });
     }
 
-    fn handle_command(&mut self, cmd: AudioCommand, event_tx: &Sender<AudioEvent>) -> bool {
+    fn handle_command(&mut self, cmd: AudioCommand, event_tx: &EventNotifier) -> bool {
         match cmd {
             AudioCommand::Play {
                 slot_id,
@@ -473,7 +492,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         true
     }
 
-    fn poll_periodic(&mut self, event_tx: &Sender<AudioEvent>) {
+    fn poll_periodic(&mut self, event_tx: &EventNotifier) {
         let finished: Vec<String> = self
             .slots
             .iter()
@@ -520,7 +539,7 @@ fn run_worker<B: AudioBackend>(
     backend: B,
     initial_audio: AudioRoutingConfig,
     cmd_rx: Receiver<AudioCommand>,
-    event_tx: Sender<AudioEvent>,
+    event_tx: EventNotifier,
 ) {
     let mut state = AudioWorkerState::new(backend, &initial_audio);
     state.initialize(initial_audio, &event_tx);
@@ -554,6 +573,7 @@ fn run_worker<B: AudioBackend>(
 pub struct AudioEngine {
     cmd_tx: Sender<AudioCommand>,
     event_rx: Receiver<AudioEvent>,
+    wake: WakeCallbackSlot,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -571,18 +591,24 @@ impl AudioEngine {
     {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let wake: WakeCallbackSlot = Arc::new(Mutex::new(None));
+        let notifier = EventNotifier {
+            tx: event_tx,
+            wake: Arc::clone(&wake),
+        };
 
         let worker = thread::Builder::new()
             .name("soundboard-audio".to_string())
             .spawn(move || {
                 let backend = backend_factory();
-                run_worker(backend, initial_audio, cmd_rx, event_tx);
+                run_worker(backend, initial_audio, cmd_rx, notifier);
             })
             .map_err(|err| format!("failed to spawn audio worker thread: {err}"))?;
 
         Ok(Self {
             cmd_tx,
             event_rx,
+            wake,
             worker: Some(worker),
         })
     }
@@ -600,17 +626,22 @@ impl AudioEngine {
     {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
-        let worker_event_tx = event_tx.clone();
+        let wake: WakeCallbackSlot = Arc::new(Mutex::new(None));
+        let worker_notifier = EventNotifier {
+            tx: event_tx.clone(),
+            wake: Arc::clone(&wake),
+        };
 
         match thread::Builder::new()
             .name("soundboard-audio".to_string())
             .spawn(move || {
                 let backend = backend_factory();
-                run_worker(backend, initial_audio, cmd_rx, worker_event_tx);
+                run_worker(backend, initial_audio, cmd_rx, worker_notifier);
             }) {
             Ok(worker) => Self {
                 cmd_tx,
                 event_rx,
+                wake,
                 worker: Some(worker),
             },
             Err(err) => {
@@ -621,10 +652,16 @@ impl AudioEngine {
                 Self {
                     cmd_tx,
                     event_rx,
+                    wake,
                     worker: None,
                 }
             }
         }
+    }
+
+    pub fn set_wake_callback(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let mut guard = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Arc::new(wake));
     }
 
     pub fn send(&self, cmd: AudioCommand) -> Result<(), String> {
