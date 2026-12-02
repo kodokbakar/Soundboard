@@ -3656,3 +3656,106 @@ fn issue1_routing_many_devices_close_footer_fits_compact_and_desktop() {
         );
     }
 }
+
+#[test]
+fn qa3_1_mic_live_muted_top_bar_toggle_and_routing_modal_sync() {
+    let dir = TempDirGuard::new("qa3-1-mic-toggle");
+    let cfg_path = dir.path.join("config.json");
+    let (backend, controls) = MockBackend::new(vec!["Speakers"]);
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(cfg_path), None, Some(engine));
+    poll_until(&mut app, |a| a.devices_loaded);
+
+    app.set_passthrough_input_device(Some("USB Mic".to_string()));
+    app.set_passthrough_enabled(true);
+    poll_until(&mut app, |a| a.passthrough_active);
+    assert!(!app.config.audio.passthrough.muted);
+
+    let ctx = egui::Context::default();
+    let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let run_at =
+        |app: &mut SoundboardApp, events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+            std::mem::take(&mut out.shapes)
+        };
+
+    let find_text_center = |shapes: &[egui::epaint::ClippedShape], needle: &str| {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+    };
+
+    let _ = run_at(&mut app, vec![]);
+    let shapes = run_at(&mut app, vec![]);
+    let live_pos = find_text_center(&shapes, "Mic: Live")
+        .expect("top bar should show 'Mic: Live' when passthrough is enabled and unmuted");
+
+    // Click "Mic: Live" in the top bar -> mutes passthrough and updates backend + UI label.
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(live_pos),
+                egui::Event::PointerButton {
+                    pos: live_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(app.config.audio.passthrough.muted);
+    poll_until(&mut app, |_| controls.lock().unwrap().passthrough_muted);
+
+    let shapes = run_at(&mut app, vec![]);
+    let muted_pos = find_text_center(&shapes, "Mic: Muted")
+        .expect("top bar should show 'Mic: Muted' after clicking 'Mic: Live'");
+
+    // Open Routing modal and verify both "Mute Mic" and top-bar "Mic: Muted" are rendered;
+    // clicking "Mic: Muted" in top bar unmutes and keeps state synced.
+    app.routing_window_open = true;
+    let _ = run_at(&mut app, vec![]);
+    let shapes = run_at(&mut app, vec![]);
+    assert!(
+        find_text_center(&shapes, "Mute Mic").is_some(),
+        "routing modal should display 'Mute Mic' toggle"
+    );
+    app.routing_window_open = false;
+    let _ = run_at(&mut app, vec![]);
+
+    for pressed in [true, false] {
+        let _ = run_at(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(muted_pos),
+                egui::Event::PointerButton {
+                    pos: muted_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(!app.config.audio.passthrough.muted);
+    poll_until(&mut app, |_| !controls.lock().unwrap().passthrough_muted);
+
+    let shapes = run_at(&mut app, vec![]);
+    assert!(
+        find_text_center(&shapes, "Mic: Live").is_some(),
+        "top bar should return to 'Mic: Live' after unmuting"
+    );
+}

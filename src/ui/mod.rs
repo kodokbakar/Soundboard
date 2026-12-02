@@ -198,6 +198,7 @@ impl SoundboardApp {
             self.handle_keyboard_shortcuts(ui.ctx());
         }
         if !self.playing_slots.is_empty()
+            || self.passthrough_active
             || (self.audio.is_some() && !self.devices_loaded)
             || self.hotkey_registry.has_active_global_hotkeys()
         {

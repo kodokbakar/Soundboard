@@ -494,7 +494,12 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         if self.passthrough_active
             && let Some(err) = self.backend.take_passthrough_async_error()
         {
+            let mut disabled = self.last_passthrough_config.clone();
+            disabled.enabled = false;
+            let _ = self.backend.configure_passthrough(&disabled);
             self.passthrough_active = false;
+            self.active_passthrough_input = None;
+            self.active_passthrough_outputs.clear();
             let _ = event_tx.send(AudioEvent::PassthroughStatusChanged {
                 active: false,
                 active_input_device: None,

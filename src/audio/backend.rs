@@ -198,13 +198,26 @@ impl CpalRodioBackend {
                     }
                 },
                 move |err| {
-                    if let Ok(mut guard) = async_error.lock() {
-                        *guard = Some(format!("input passthrough stream error: {err}"));
+                    if let Some(message) = classify_input_stream_error(&err)
+                        && let Ok(mut guard) = async_error.lock()
+                    {
+                        *guard = Some(message);
                     }
                 },
                 None,
             )
             .map_err(|err| err.to_string())
+    }
+}
+
+pub(crate) fn classify_input_stream_error(err: &cpal::Error) -> Option<String> {
+    match err.kind() {
+        // Non-fatal notifications where cpal keeps the capture stream alive
+        // (e.g. transient WASAPI DATA_DISCONTINUITY xruns).
+        cpal::ErrorKind::Xrun
+        | cpal::ErrorKind::DeviceChanged
+        | cpal::ErrorKind::RealtimeDenied => None,
+        _ => Some(format!("input passthrough stream error: {err}")),
     }
 }
 
@@ -859,6 +872,37 @@ mod tests {
         for &s in &samples[half_cycle_samples..] {
             assert!((s + KEEP_ALIVE_AMPLITUDE).abs() < f32::EPSILON);
             assert!(s.abs() > 0.0 && s.abs() <= KEEP_ALIVE_AMPLITUDE);
+        }
+    }
+
+    #[test]
+    fn classify_input_stream_error_ignores_non_fatal_notifications_and_keeps_fatal() {
+        use super::classify_input_stream_error;
+
+        for kind in [
+            cpal::ErrorKind::Xrun,
+            cpal::ErrorKind::DeviceChanged,
+            cpal::ErrorKind::RealtimeDenied,
+        ] {
+            let err = cpal::Error::with_message(kind, "transient");
+            assert_eq!(
+                classify_input_stream_error(&err),
+                None,
+                "expected {kind:?} to be non-fatal"
+            );
+        }
+
+        for kind in [
+            cpal::ErrorKind::DeviceNotAvailable,
+            cpal::ErrorKind::StreamInvalidated,
+        ] {
+            let err = cpal::Error::with_message(kind, "fatal");
+            let msg =
+                classify_input_stream_error(&err).expect("expected fatal error to produce message");
+            assert!(
+                msg.starts_with("input passthrough stream error: "),
+                "unexpected message: {msg}"
+            );
         }
     }
 }
