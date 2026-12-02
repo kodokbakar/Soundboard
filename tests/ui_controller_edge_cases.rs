@@ -1,4 +1,4 @@
-﻿use std::fs;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2770,7 +2770,7 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
     assert!(
         !slot_shapes.iter().any(|cs| matches!(
             &cs.shape,
-            egui::epaint::Shape::Text(t) if t.galley.text().contains("MODAL Â· EDIT SOUND SLOT")
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("MODAL · EDIT SOUND SLOT")
         )),
         "Edit Sound Slot must not render redundant overline label"
     );
@@ -2911,7 +2911,7 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
     assert!(
         !routing_shapes.iter().any(|cs| matches!(
             &cs.shape,
-            egui::epaint::Shape::Text(t) if t.galley.text().contains("WINDOW Â· MULTI-OUTPUT")
+            egui::epaint::Shape::Text(t) if t.galley.text().contains("WINDOW · MULTI-OUTPUT")
         )),
         "Audio Routing & Passthrough must not render redundant overline label"
     );
