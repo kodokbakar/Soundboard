@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phases 0–7 & `v1.0.1` (`v1.0.1` Logo Integration) are `DONE` on `main`. Release hardening, Material 3 Expressive UI (`DESIGN.md`), `./assets` branding (`soundboard-app.ico` + `VERSIONINFO`, window icon, empty-state brand symbol), user/QA docs (`README.md`, `docs/QA_MATRIX.md`), and optimized release build (`cargo build --release`) are verified and merged.
+- **Current Objective**: Phases 0–7, `v1.0.1` (`v1.0.1` Logo Integration), and `v1.0.2` (Issue #1 output keep-alive, `QA-3.1` passthrough `Xrun` fix, Windows GitHub Release workflow & `1.0.2` release prep) are `DONE` on `main`. Ready for future multi-OS release targets or release tag push when authorized.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -30,7 +30,7 @@
 | `docs-changelog` | Author explicit `CHANGELOG.md` covering full release & phase history (`Phase 0`–`v1.0.1`) | `main` (merged `docs/changelog`) | `DONE` | Merged `3b3addb` → `1d61a63`; `reviewer` APPROVE (Round 2), `tester` PASS; `fmt`/`check`/`clippy -D warnings`/`test -j 1` (118 passed) pass on integrated state |
 | `v1.0.2-issue1` | `v1.0.2` (1/3) — Implement Issue #1: configurable output keep-alive signal (`keep_alive`) to prevent Bluetooth/DAC sleep start-cutoff | `main` (merged `feat/v1-0-2-issue1`) | `DONE` | Merged `77d1142` → `dbf9d4e`; `tester` PASS (124 tests), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test -j 1` pass on `main` |
 | `v1.0.2-qa3-1` | `v1.0.2` (2/3) — Fix `QA-3.1` fail in `docs/QA_MATRIX.md` (`input passthrough stream error: A buffer underrun or overrun occurred.`) | `main` (merged `fix/v1-0-2-qa3-1`) | `DONE` | Merged `2a97680` → `8953008`; `tester` PASS (127 tests), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test -j 1` pass on `main` |
-| `v1.0.2-release` | `v1.0.2` (3/3) — Add GitHub Release workflow for Windows (Linux/macOS deferred) + `1.0.2` version/docs prep | `feat/v1-0-2-release` (`../soundboard-KB-wt/v1.0.2-release`) | `WIP` | Commits `d3153d3` + `a921b37`: `.github/workflows/release.yml` (Windows `x86_64`, split Cargo gates, `.zip` + `.sha256`), `1.0.2` bump (`Cargo.toml`/`Cargo.lock`), `CHANGELOG.md`, `ROADMAP.md`, `README.md`; `tester` PASS (127 tests + `release --locked` + `VersionInfo` `1.0.2.0`), `reviewer` APPROVE; awaiting merge approval |
+| `v1.0.2-release` | `v1.0.2` (3/3) — Add GitHub Release workflow for Windows (Linux/macOS deferred) + `1.0.2` version/docs prep | `main` (merged `feat/v1-0-2-release`) | `DONE` | Merged `a921b37` → `9f2b5a3`; `tester` PASS (127 tests + `release --locked` + `VersionInfo` `1.0.2.0`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test --locked -j 1`/`build --release --locked` pass on `main` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
