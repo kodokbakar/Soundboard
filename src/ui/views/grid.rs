@@ -186,9 +186,8 @@ impl SoundboardApp {
                                     let is_paused =
                                         slot.is_some_and(|s| self.paused_slots.contains(&s.id));
                                     let is_active = is_playing || is_paused;
-                                    let is_missing = slot.is_some_and(|s| {
-                                        s.audio_path.as_ref().is_some_and(|p| !p.is_file())
-                                    });
+                                    let is_missing =
+                                        slot.is_some_and(|s| self.missing_slot_ids.contains(&s.id));
 
                                     let corner_radius =
                                         if is_active { SHAPE_MD } else { SHAPE_PAD_IDLE };
@@ -478,7 +477,7 @@ impl SoundboardApp {
                                             );
                                         } else {
                                             match &s.audio_path {
-                                                Some(p) if !p.is_file() => {
+                                                Some(_) if is_missing => {
                                                     let missing = layout_pad_chip(
                                                         ui.painter(),
                                                         "MISSING",
@@ -715,7 +714,7 @@ impl SoundboardApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        if !path.is_file() {
+        if self.missing_slot_ids.contains(&slot.id) {
             return format!("Missing: {filename}");
         }
         if let Some(target_id) = &slot.trigger_slot_id

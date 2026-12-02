@@ -3906,3 +3906,151 @@ fn issue_3_attach_egui_ctx_wakes_ui_on_audio_event() {
     out.textures_delta.clear();
     assert!(app.playing_slots.contains(&slot_id));
 }
+
+#[test]
+fn issue_5_missing_slot_ids_cache_syncs_across_mutations() {
+    let dir = TempDirGuard::new("issue5-cache-sync");
+    let existing = dir.path.join("existing.wav");
+    fs::write(&existing, b"RIFF").unwrap();
+    let missing = dir.path.join("missing.wav");
+
+    let mut config = AppConfig::default();
+    let mut page = Page::new("page-1", "Main");
+    let mut slot = SoundSlot::new("slot-1", "Missing");
+    slot.audio_path = Some(missing.clone());
+    slot.position = Some(0);
+    page.slots.push(slot);
+    config.pages.push(page);
+
+    let mut app = SoundboardApp::with_parts(config, None, None, None);
+    assert!(app.missing_slot_ids.contains("slot-1"));
+    assert_eq!(app.missing_audio_slots.len(), 1);
+
+    // Relink clears slot-1 from missing_slot_ids.
+    app.relink_slot_audio("slot-1", existing.clone())
+        .expect("relink existing file");
+    assert!(!app.missing_slot_ids.contains("slot-1"));
+    assert!(app.missing_audio_slots.is_empty());
+
+    // Assign missing file to cell 1 -> tracked in missing_slot_ids.
+    app.assign_audio_file_to_cell(0, 1, missing.clone());
+    let slot_2 = app.config.pages[0]
+        .slots
+        .iter()
+        .find(|s| s.position == Some(1))
+        .expect("slot at cell 1")
+        .id
+        .clone();
+    assert!(app.missing_slot_ids.contains(&slot_2));
+
+    // save_slot_editor with existing file removes slot_2 from missing_slot_ids.
+    app.open_slot_editor(0, 1);
+    app.slot_editor.as_mut().unwrap().audio_path_text = existing.to_string_lossy().into_owned();
+    app.save_slot_editor().expect("save slot editor");
+    assert!(!app.missing_slot_ids.contains(&slot_2));
+
+    // Assign missing file to cell 2, then clear_slot_at removes it from missing_slot_ids.
+    app.assign_audio_file_to_cell(0, 2, missing.clone());
+    let slot_3 = app.config.pages[0]
+        .slots
+        .iter()
+        .find(|s| s.position == Some(2))
+        .expect("slot at cell 2")
+        .id
+        .clone();
+    assert!(app.missing_slot_ids.contains(&slot_3));
+    app.clear_slot_at(0, 2);
+    assert!(!app.missing_slot_ids.contains(&slot_3));
+
+    // Adding a page with a missing slot and then removing the page clears missing_slot_ids.
+    let p1 = app.add_page(Some("SFX"));
+    app.assign_audio_file_to_cell(p1, 0, missing);
+    let slot_4 = app.config.pages[p1].slots[0].id.clone();
+    assert!(app.missing_slot_ids.contains(&slot_4));
+    app.remove_page(p1);
+    assert!(!app.missing_slot_ids.contains(&slot_4));
+
+    // play_slot with audio: None does not panic.
+    app.play_slot("slot-1");
+    assert!(app.audio_error.is_none());
+}
+
+#[test]
+fn issue_5_grid_uses_cached_missing_state_and_refreshes_on_playback_error() {
+    let dir = TempDirGuard::new("issue5-playback-error");
+    let sound_a = dir.path.join("deleted_later.wav");
+    let sound_b = dir.path.join("existing_fail.wav");
+    fs::write(&sound_a, b"RIFF").unwrap();
+    fs::write(&sound_b, b"RIFF").unwrap();
+
+    let (backend, backend_state) = MockBackend::new(vec!["Speakers"]);
+    {
+        let mut guard = backend_state.lock().unwrap();
+        guard.fail_paths.push(sound_a.clone());
+        guard.fail_paths.push(sound_b.clone());
+    }
+    let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+    let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
+    let p0 = app.add_page(Some("Main"));
+    app.assign_audio_file_to_cell(p0, 0, sound_a.clone());
+    app.assign_audio_file_to_cell(p0, 1, sound_b.clone());
+    let slot_a = app.config.pages[p0].slots[0].id.clone();
+    let slot_b = app.config.pages[p0].slots[1].id.clone();
+
+    poll_until(&mut app, |a| a.devices_loaded);
+    assert!(app.missing_slot_ids.is_empty());
+
+    // Delete sound_a on disk after initial load.
+    fs::remove_file(&sound_a).unwrap();
+
+    // Rendering a frame must NOT stat the filesystem or mutate missing_slot_ids.
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+    assert!(
+        app.missing_slot_ids.is_empty(),
+        "rendering must not run per-frame is_file() checks"
+    );
+    let has_text = |out: &egui::FullOutput, needle: &str| {
+        out.shapes.iter().any(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::epaint::Shape::Text(t) if t.galley.text() == needle
+            )
+        })
+    };
+    assert!(!has_text(&out, "MISSING"));
+    assert!(!has_text(&out, "RELINK"));
+
+    // PlaybackError on an existing file must NOT mark it missing.
+    app.play_slot(&slot_b);
+    poll_until(&mut app, |a| a.audio_error.is_some());
+    assert!(!app.missing_slot_ids.contains(&slot_b));
+    assert!(app.missing_audio_slots.is_empty());
+
+    // PlaybackError on the deleted file must refresh missing_slot_ids + missing_audio_slots.
+    app.audio_error = None;
+    app.play_slot(&slot_a);
+    poll_until(&mut app, |a| a.missing_slot_ids.contains(&slot_a));
+    assert!(app.missing_slot_ids.contains(&slot_a));
+    assert!(app.missing_audio_slots.iter().any(|m| m.slot_id == slot_a));
+
+    // Subsequent frame renders MISSING and RELINK badges from the updated cache.
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out2.textures_delta.clear();
+    assert!(has_text(&out2, "MISSING"));
+    assert!(has_text(&out2, "RELINK"));
+}
