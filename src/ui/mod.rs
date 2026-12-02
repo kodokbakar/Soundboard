@@ -125,6 +125,7 @@ pub fn build_native_options(window: Option<&WindowGeometry>) -> eframe::NativeOp
 
     eframe::NativeOptions {
         viewport,
+        renderer: eframe::Renderer::Glow,
         persist_window: false,
         ..Default::default()
     }
@@ -228,7 +229,7 @@ impl eframe::App for SoundboardApp {
         self.render_ui(ui);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.flush_window_geometry_if_needed(true);
     }
 }
@@ -325,6 +326,7 @@ mod tests {
     #[test]
     fn build_native_options_applies_defaults_and_saved_geometry() {
         let default_opts = build_native_options(None);
+        assert_eq!(default_opts.renderer, eframe::Renderer::Glow);
         assert!(!default_opts.persist_window);
         assert_eq!(
             default_opts.viewport.inner_size,
@@ -345,6 +347,7 @@ mod tests {
             maximized: true,
         };
         let saved_opts = build_native_options(Some(&saved));
+        assert_eq!(saved_opts.renderer, eframe::Renderer::Glow);
         assert_eq!(
             saved_opts.viewport.inner_size,
             Some(egui::vec2(1280.0, 800.0))

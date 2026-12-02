@@ -3759,3 +3759,14 @@ fn qa3_1_mic_live_muted_top_bar_toggle_and_routing_modal_sync() {
         "top bar should return to 'Mic: Live' after unmuting"
     );
 }
+
+#[test]
+fn issue_2_build_native_options_selects_glow_renderer_with_preferred_hw_accel() {
+    let opts = soundboard_kb::ui::build_native_options(None);
+    assert_eq!(opts.renderer, eframe::Renderer::Glow);
+    assert!(opts.glow_options.vsync);
+    assert_eq!(
+        opts.glow_options.hardware_acceleration,
+        eframe::egui_glow::HardwareAcceleration::Preferred
+    );
+}
