@@ -3189,6 +3189,8 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

@@ -86,6 +86,8 @@ impl SoundboardApp {
             .or(self.active_output_device.as_deref())
             .unwrap_or("System Default");
         let short_label = truncate_device_label(selected_label, 18);
+        let out_popup_id = egui::Id::unique("output_device_popover");
+        let out_was_open = egui::Popup::is_id_open(ui.ctx(), out_popup_id);
         let out_btn = icons::icon_text_pill_button_sized(
             ui,
             None,
@@ -99,9 +101,9 @@ impl SoundboardApp {
             34.0,
         )
         .on_hover_text(selected_label);
-        let mut refresh_clicked = false;
+        let mut refresh_clicked = out_btn.clicked() && !out_was_open;
         egui::Popup::from_toggle_button_response(&out_btn)
-            .id(egui::Id::unique("output_device_popover"))
+            .id(out_popup_id)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_min_width(210.0);
@@ -170,6 +172,9 @@ impl SoundboardApp {
         .clicked()
         {
             self.routing_window_open = !self.routing_window_open;
+            if self.routing_window_open {
+                self.refresh_devices();
+            }
         }
 
         if self.config.audio.passthrough.enabled {
