@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-02
+
+Output Keep-Alive, Mic Passthrough Resilience & Windows GitHub Release (`Cargo.toml` bumped from `1.0.1` to `1.0.2`).
+
+### Added
+- Issue #1 configurable output keep-alive (`AudioRoutingConfig::keep_alive`, `KeepAliveSource`, `Keep Output Awake` switch in `Audio Routing & Passthrough`, plus pinned `Close` footer height clamp for `720p`/`240p`).
+- `.github/workflows/release.yml`: automated Windows `x86_64` GitHub Release workflow triggered on `v*` tags and `workflow_dispatch` (Linux and macOS release targets deferred to a future release).
+
+### Fixed
+- `QA-3.1` mic passthrough resilience: `classify_input_stream_error` ignoring non-fatal `cpal::ErrorKind::Xrun`, `DeviceChanged`, and `RealtimeDenied` notifications, clean backend passthrough teardown on fatal async stream errors, and UI repaint scheduling while `passthrough_active` is true.
+
+### Changed
+- `Cargo.toml` & `Cargo.lock`: bumped package version to `1.0.2` (embedding `1.0.2.0` `VersionInfo` in `soundboard-kb.exe`).
+
+### Documentation
+- `ROADMAP.md`, `README.md`, and `docs/QA_MATRIX.md` (`QA-3.1` set to `PENDING` live mic re-test).
+
+### Testing
+- Added regression coverage for Issue #1 keep-alive and `QA-3.1` passthrough/mute behavior (suite total: 127 tests).
+
+---
+
 ## [1.0.1] - 2026-12-01
 
 Logo & Brand Asset Integration (`Cargo.toml` bumped from `1.0.0` to `1.0.1`).

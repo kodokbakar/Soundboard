@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag override (must match Cargo.toml version when set, e.g. v1.0.2)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Linux and macOS release targets deferred to a future release per ROADMAP.md
+  release:
+    name: Build & Release (Windows x86_64)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Metadata & tag verification
+        id: meta
+        shell: pwsh
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($metadata.packages | Where-Object { $_.name -eq 'soundboard-kb' } | Select-Object -ExpandProperty version)
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            Write-Error "Failed to read soundboard-kb version from cargo metadata."
+            exit 1
+          }
+
+          $expectedTag = "v$version"
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($env:REF_NAME -ne $expectedTag) {
+              Write-Error "Tag '$($env:REF_NAME)' does not match Cargo.toml version '$expectedTag'."
+              exit 1
+            }
+            $releaseTag = $env:REF_NAME
+          } elseif ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $override = if ($null -eq $env:INPUT_RELEASE_TAG) { '' } else { $env:INPUT_RELEASE_TAG.Trim() }
+            if (-not [string]::IsNullOrEmpty($override)) {
+              if ($override -ne $expectedTag) {
+                Write-Error "release_tag '$override' does not match Cargo.toml version '$expectedTag'."
+                exit 1
+              }
+              $releaseTag = $override
+            } else {
+              $releaseTag = $expectedTag
+            }
+          } else {
+            Write-Error "Unsupported event '$($env:GITHUB_EVENT_NAME)'."
+            exit 1
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --check
+
+      - name: Run clippy
+        shell: pwsh
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        shell: pwsh
+        run: cargo test --locked -j 1
+
+      - name: Build release binary
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: Verify binary & VersionInfo
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exePath = "target\release\soundboard-kb.exe"
+          if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            Write-Error "Expected release binary not found at $exePath."
+            exit 1
+          }
+          $info = (Get-Item -LiteralPath $exePath).VersionInfo
+          $expectedVersion = "$($env:VERSION).0"
+          if ($info.FileVersion -ne $expectedVersion) {
+            Write-Error "FileVersion '$($info.FileVersion)' does not match '$expectedVersion'."
+            exit 1
+          }
+          if ($info.ProductVersion -ne $expectedVersion) {
+            Write-Error "ProductVersion '$($info.ProductVersion)' does not match '$expectedVersion'."
+            exit 1
+          }
+
+      - name: Package Windows release archive & SHA-256
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath "dist") {
+            Remove-Item -LiteralPath "dist" -Recurse -Force
+          }
+          $zipName = "soundboard-v$($env:VERSION)-windows-x86_64.zip"
+          $stage = "dist/stage/soundboard-v$($env:VERSION)-windows-x86_64"
+          $zipPath = "dist/$zipName"
+
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item -LiteralPath "target\release\soundboard-kb.exe" -Destination $stage
+          Copy-Item -LiteralPath "README.md" -Destination $stage
+          Copy-Item -LiteralPath "CHANGELOG.md" -Destination $stage
+
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+          Remove-Item -LiteralPath "dist/stage" -Recurse -Force
+
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path "dist") "$zipName.sha256"),
+            "$hash  $zipName`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: Soundboard ${{ steps.meta.outputs.release_tag }} (Windows)
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

@@ -14,6 +14,10 @@ Desktop soundboard application in Rust (`eframe`/`egui`, `rodio`, `cpal`) with m
 
 ## Getting Started
 
+### Prebuilt Releases
+
+Prebuilt Windows (`x86_64`) `.zip` archives and `.sha256` checksums are available on [GitHub Releases](https://github.com/kodokbakar/Soundboard/releases). Linux and macOS release builds are planned for a future release.
+
 ### Prerequisites
 
 - **Rust** (Edition 2024, via [rustup](https://rustup.rs/))
