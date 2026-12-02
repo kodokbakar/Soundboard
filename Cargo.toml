@@ -5,15 +5,11 @@ edition = "2024"
 
 [dependencies]
 cpal = "0.18"
+# Omit system_fonts (DirectWrite/fontique thread + vello_cpu), links (webbrowser/ICU), and accesskit (UIA hooks).
 eframe = { version = "0.37", default-features = false, features = [
-    "accesskit",
     "clipboard",
     "default_fonts",
     "glow",
-    "links",
-    "system_fonts",
-    "wayland",
-    "x11",
 ] }
 egui = "0.37"
 global-hotkey = "0.10"
@@ -21,6 +17,13 @@ rfd = "0.18"
 rodio = "0.23"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+# Keep Linux/BSD display backends without pulling X11/Wayland features on Windows/macOS.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+eframe = { version = "0.37", default-features = false, features = [
+    "wayland",
+    "x11",
+] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
