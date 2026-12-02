@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use cpal::Sample;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::source::UniformSourceIterator;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 use crate::model::{InputPassthroughConfig, MAX_BUFFER_FRAMES, MIN_BUFFER_FRAMES, clamp_volume};
@@ -221,6 +222,124 @@ pub(crate) fn classify_input_stream_error(err: &cpal::Error) -> Option<String> {
     }
 }
 
+pub(crate) const MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct SharedPcmData {
+    samples: Arc<[f32]>,
+    channels: NonZero<u16>,
+    sample_rate: NonZero<u32>,
+    duration: Duration,
+}
+
+pub(crate) enum SharedDecodeOutcome {
+    Decoded(SharedPcmData),
+    ExceededLimit,
+}
+
+pub(crate) struct SharedPcmSource {
+    data: SharedPcmData,
+    pos: usize,
+    looped: bool,
+}
+
+impl SharedPcmSource {
+    pub(crate) fn new(data: SharedPcmData, looped: bool) -> Self {
+        Self {
+            data,
+            pos: 0,
+            looped,
+        }
+    }
+}
+
+impl Iterator for SharedPcmSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.data.samples.is_empty() {
+            return None;
+        }
+        if self.pos >= self.data.samples.len() {
+            if self.looped {
+                self.pos = 0;
+            } else {
+                return None;
+            }
+        }
+        let sample = self.data.samples[self.pos];
+        self.pos += 1;
+        Some(sample)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.data.samples.is_empty() {
+            (0, Some(0))
+        } else if self.looped {
+            (0, None)
+        } else {
+            let rem = self.data.samples.len().saturating_sub(self.pos);
+            (rem, Some(rem))
+        }
+    }
+}
+
+impl Source for SharedPcmSource {
+    fn current_span_len(&self) -> Option<usize> {
+        if self.data.samples.is_empty() || (!self.looped && self.pos >= self.data.samples.len()) {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        self.data.channels
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        self.data.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        if self.looped && !self.data.samples.is_empty() {
+            None
+        } else {
+            Some(self.data.duration)
+        }
+    }
+}
+
+pub(crate) fn try_decode_shared_pcm<S: Source>(
+    source: S,
+    max_samples: usize,
+) -> SharedDecodeOutcome {
+    let channels = source.channels();
+    let sample_rate = source.sample_rate();
+    let mut samples = Vec::new();
+    for sample in UniformSourceIterator::new(source, channels, sample_rate) {
+        if samples.len() >= max_samples {
+            return SharedDecodeOutcome::ExceededLimit;
+        }
+        samples.push(sample);
+    }
+
+    let total_frames = samples.len() as u128 / u128::from(channels.get());
+    let duration = if total_frames == 0 {
+        Duration::ZERO
+    } else {
+        let nanos = (total_frames * 1_000_000_000) / u128::from(sample_rate.get());
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    };
+
+    SharedDecodeOutcome::Decoded(SharedPcmData {
+        samples: Arc::from(samples),
+        channels,
+        sample_rate,
+        duration,
+    })
+}
+
 pub(crate) fn open_audio_decoder(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
     if !path.exists() {
         return Err(format!("audio file '{}' does not exist", path.display()));
@@ -414,6 +533,22 @@ impl AudioBackend for CpalRodioBackend {
         }
 
         let vol = clamp_volume(volume);
+        if self.playback_sinks.len() > 1 {
+            let decoder = open_audio_decoder(path)?;
+            if let SharedDecodeOutcome::Decoded(pcm) =
+                try_decode_shared_pcm(decoder, MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES)
+            {
+                let mut players = Vec::with_capacity(self.playback_sinks.len());
+                for (_, sink) in &self.playback_sinks {
+                    let player = Player::connect_new(sink.mixer());
+                    player.set_volume(vol);
+                    player.append(SharedPcmSource::new(pcm.clone(), looped));
+                    players.push(player);
+                }
+                return Ok(players);
+            }
+        }
+
         let mut players: Vec<Player> = Vec::with_capacity(self.playback_sinks.len());
         for (_, sink) in &self.playback_sinks {
             let decoder = match open_audio_decoder(path) {
@@ -912,5 +1047,282 @@ mod tests {
                 "unexpected message: {msg}"
             );
         }
+    }
+
+    fn pcm_wav_bytes(samples: &[i16], channels: u16, sample_rate: u32) -> Vec<u8> {
+        let data_bytes = (samples.len() * 2) as u32;
+        let riff_size = 36 + data_bytes;
+        let byte_rate = sample_rate * u32::from(channels) * 2;
+        let block_align = channels * 2;
+        let mut buf = Vec::with_capacity((44 + data_bytes) as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&channels.to_le_bytes());
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&byte_rate.to_le_bytes());
+        buf.extend_from_slice(&block_align.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_bytes.to_le_bytes());
+        for &s in samples {
+            buf.extend_from_slice(&s.to_le_bytes());
+        }
+        buf
+    }
+
+    struct MultiSpanTestSource {
+        spans: Vec<(std::num::NonZero<u16>, std::num::NonZero<u32>, Vec<f32>)>,
+        span_idx: usize,
+        pos: usize,
+    }
+
+    impl Iterator for MultiSpanTestSource {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            while self.span_idx < self.spans.len() {
+                let samples = &self.spans[self.span_idx].2;
+                if self.pos < samples.len() {
+                    let s = samples[self.pos];
+                    self.pos += 1;
+                    if self.pos >= samples.len() {
+                        self.span_idx += 1;
+                        self.pos = 0;
+                    }
+                    return Some(s);
+                }
+                self.span_idx += 1;
+                self.pos = 0;
+            }
+            None
+        }
+    }
+
+    impl rodio::Source for MultiSpanTestSource {
+        fn current_span_len(&self) -> Option<usize> {
+            self.spans
+                .get(self.span_idx)
+                .map(|(_, _, s)| s.len().saturating_sub(self.pos))
+                .or(Some(0))
+        }
+
+        fn channels(&self) -> std::num::NonZero<u16> {
+            self.spans
+                .get(self.span_idx)
+                .or_else(|| self.spans.last())
+                .map(|(ch, _, _)| *ch)
+                .unwrap_or_else(|| std::num::NonZero::new(1).unwrap())
+        }
+
+        fn sample_rate(&self) -> std::num::NonZero<u32> {
+            self.spans
+                .get(self.span_idx)
+                .or_else(|| self.spans.last())
+                .map(|(_, sr, _)| *sr)
+                .unwrap_or_else(|| std::num::NonZero::new(44_100).unwrap())
+        }
+
+        fn total_duration(&self) -> Option<std::time::Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn shared_pcm_decodes_real_wav_once_and_shares_arc_across_sources() {
+        use std::num::NonZero;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use rodio::Source;
+
+        use super::{
+            MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES, SharedDecodeOutcome, SharedPcmSource,
+            try_decode_shared_pcm,
+        };
+
+        let dir = TempDirGuard::new("shared-wav");
+        let wav_path = dir.path.join("tone.wav");
+        let raw_samples: Vec<i16> = (0..16).map(|i| (i - 8) * 1000).collect();
+        fs::write(&wav_path, pcm_wav_bytes(&raw_samples, 2, 48_000)).unwrap();
+
+        let decoder = open_audio_decoder(&wav_path).expect("valid wav should decode");
+        let pcm = match try_decode_shared_pcm(decoder, MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES) {
+            SharedDecodeOutcome::Decoded(pcm) => pcm,
+            SharedDecodeOutcome::ExceededLimit => panic!("small wav should not exceed limit"),
+        };
+
+        assert_eq!(pcm.channels, NonZero::new(2).unwrap());
+        assert_eq!(pcm.sample_rate, NonZero::new(48_000).unwrap());
+        assert_eq!(pcm.samples.len(), 16);
+
+        let initial_refs = Arc::strong_count(&pcm.samples);
+        let src1 = SharedPcmSource::new(pcm.clone(), false);
+        let src2 = SharedPcmSource::new(pcm.clone(), false);
+        assert_eq!(Arc::strong_count(&pcm.samples), initial_refs + 2);
+
+        assert_eq!(src1.channels(), pcm.channels);
+        assert_eq!(src1.sample_rate(), pcm.sample_rate);
+        assert_eq!(src2.channels(), pcm.channels);
+        assert_eq!(src2.sample_rate(), pcm.sample_rate);
+        assert_eq!(src1.total_duration(), src2.total_duration());
+        // 16 stereo samples = 8 frames at 48_000 Hz = 166_666 ns.
+        assert_eq!(src1.total_duration(), Some(Duration::from_nanos(166_666)));
+
+        let out1: Vec<f32> = src1.collect();
+        let out2: Vec<f32> = src2.collect();
+        assert_eq!(out1, out2);
+        assert_eq!(out1.len(), 16);
+    }
+
+    #[test]
+    fn shared_pcm_source_loops_and_terminates_cleanly_when_empty() {
+        use std::num::NonZero;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use rodio::Source;
+
+        use super::{SharedPcmData, SharedPcmSource};
+
+        let data = SharedPcmData {
+            samples: Arc::from([0.25f32, -0.5, 0.75]),
+            channels: NonZero::new(1).unwrap(),
+            sample_rate: NonZero::new(44_100).unwrap(),
+            duration: Duration::from_nanos(68_027),
+        };
+        let mut looped = SharedPcmSource::new(data, true);
+        assert_eq!(looped.total_duration(), None);
+        assert_eq!(looped.current_span_len(), None);
+        let collected: Vec<f32> = (&mut looped).take(8).collect();
+        assert_eq!(
+            collected,
+            vec![0.25, -0.5, 0.75, 0.25, -0.5, 0.75, 0.25, -0.5]
+        );
+
+        let empty_data = SharedPcmData {
+            samples: Arc::from([]),
+            channels: NonZero::new(2).unwrap(),
+            sample_rate: NonZero::new(48_000).unwrap(),
+            duration: Duration::ZERO,
+        };
+        for is_looped in [false, true] {
+            let mut empty_src = SharedPcmSource::new(empty_data.clone(), is_looped);
+            assert_eq!(empty_src.current_span_len(), Some(0));
+            assert_eq!(empty_src.total_duration(), Some(Duration::ZERO));
+            assert_eq!(empty_src.size_hint(), (0, Some(0)));
+            assert_eq!(empty_src.next(), None);
+        }
+    }
+
+    #[test]
+    fn try_decode_shared_pcm_enforces_max_samples_limit_and_handles_format_changes() {
+        use std::num::NonZero;
+
+        use super::{SharedDecodeOutcome, SharedPcmSource, try_decode_shared_pcm};
+
+        let ch1 = NonZero::new(1).unwrap();
+        let ch2 = NonZero::new(2).unwrap();
+        let sr1 = NonZero::new(44_100).unwrap();
+        let sr2 = NonZero::new(22_050).unwrap();
+
+        let exact_src = MultiSpanTestSource {
+            spans: vec![(ch1, sr1, vec![0.1, 0.2, 0.3, 0.4])],
+            span_idx: 0,
+            pos: 0,
+        };
+        match try_decode_shared_pcm(exact_src, 4) {
+            SharedDecodeOutcome::Decoded(pcm) => assert_eq!(pcm.samples.len(), 4),
+            SharedDecodeOutcome::ExceededLimit => panic!("len == max_samples should succeed"),
+        }
+
+        let over_src = MultiSpanTestSource {
+            spans: vec![(ch1, sr1, vec![0.1, 0.2, 0.3, 0.4, 0.5])],
+            span_idx: 0,
+            pos: 0,
+        };
+        assert!(matches!(
+            try_decode_shared_pcm(over_src, 4),
+            SharedDecodeOutcome::ExceededLimit
+        ));
+
+        let dir = TempDirGuard::new("limit-wav");
+        let wav_path = dir.path.join("eight.wav");
+        fs::write(&wav_path, minimal_pcm_wav_bytes()).unwrap();
+        let wav_decoder = open_audio_decoder(&wav_path).unwrap();
+        assert!(matches!(
+            try_decode_shared_pcm(wav_decoder, 7),
+            SharedDecodeOutcome::ExceededLimit
+        ));
+
+        // Multi-span source whose second span switches channels and sample rate.
+        let multi_span = MultiSpanTestSource {
+            spans: vec![
+                (ch1, sr1, vec![0.25, 0.5]),
+                (ch2, sr2, vec![-0.25, -0.25, 0.75, 0.75]),
+            ],
+            span_idx: 0,
+            pos: 0,
+        };
+        let pcm = match try_decode_shared_pcm(multi_span, 64) {
+            SharedDecodeOutcome::Decoded(pcm) => pcm,
+            SharedDecodeOutcome::ExceededLimit => panic!("resampled multi-span should fit"),
+        };
+        assert_eq!(pcm.channels, ch1);
+        assert_eq!(pcm.sample_rate, sr1);
+        assert!(pcm.samples.len() > 2);
+        let played: Vec<f32> = SharedPcmSource::new(pcm, false).collect();
+        assert!(!played.is_empty());
+    }
+
+    #[test]
+    fn shared_pcm_plays_concurrently_on_multiple_in_memory_mixers() {
+        use std::num::NonZero;
+
+        use rodio::Player;
+        use rodio::mixer::mixer;
+
+        use super::{SharedDecodeOutcome, SharedPcmSource, try_decode_shared_pcm};
+
+        let dir = TempDirGuard::new("multi-mixer");
+        let wav_path = dir.path.join("stereo.wav");
+        let raw_samples: Vec<i16> = (0..64).map(|i| ((i % 16) - 8) * 1500).collect();
+        fs::write(&wav_path, pcm_wav_bytes(&raw_samples, 2, 48_000)).unwrap();
+
+        let decoder = open_audio_decoder(&wav_path).unwrap();
+        let pcm = match try_decode_shared_pcm(decoder, 1024) {
+            SharedDecodeOutcome::Decoded(pcm) => pcm,
+            SharedDecodeOutcome::ExceededLimit => panic!("expected decoded"),
+        };
+
+        let channels = NonZero::new(2).unwrap();
+        let sample_rate = NonZero::new(48_000).unwrap();
+        let (mixer_a, mut out_a) = mixer(channels, sample_rate);
+        let (mixer_b, mut out_b) = mixer(channels, sample_rate);
+
+        let player_a = Player::connect_new(&mixer_a);
+        let player_b = Player::connect_new(&mixer_b);
+        player_a.append(SharedPcmSource::new(pcm.clone(), false));
+        player_b.append(SharedPcmSource::new(pcm.clone(), false));
+
+        // Pull samples until both players report empty (bounded to avoid infinite loop on regression).
+        let max_pulls = pcm.samples.len() + 1024;
+        let mut buf_a = Vec::with_capacity(pcm.samples.len() + 16);
+        let mut buf_b = Vec::with_capacity(pcm.samples.len() + 16);
+        for _ in 0..max_pulls {
+            if player_a.empty() && player_b.empty() {
+                break;
+            }
+            buf_a.push(out_a.next().unwrap_or(0.0));
+            buf_b.push(out_b.next().unwrap_or(0.0));
+        }
+
+        assert_eq!(buf_a, buf_b);
+        assert!(buf_a.iter().any(|&s| s.abs() > 0.0));
+        assert!(player_a.empty());
+        assert!(player_b.empty());
     }
 }
