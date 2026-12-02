@@ -560,6 +560,8 @@ mod tests {
             silence_local_hotkey: Some(HotkeyBinding::new("Backspace")),
             window: None,
             theme: crate::model::ThemeMode::System,
+            check_updates_on_startup: true,
+            skipped_update_version: None,
         };
 
         save_to_path(&path, &cfg).expect("save should succeed");

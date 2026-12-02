@@ -153,6 +153,7 @@ impl SoundboardApp {
             || self.slot_editor.is_some()
             || self.pending_confirmation.is_some()
             || self.missing_files_modal_open
+            || self.available_update.is_some()
             || ctx.any_popup_open()
         {
             return;
