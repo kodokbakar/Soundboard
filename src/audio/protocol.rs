@@ -41,6 +41,7 @@ pub enum AudioCommand {
         volume: f32,
     },
     RefreshDevices,
+    OsDeviceChanged,
     Shutdown,
 }
 
@@ -158,6 +159,12 @@ pub trait AudioBackend {
 
     fn list_output_devices(&self) -> Result<Vec<String>, String>;
     fn list_input_devices(&self) -> Result<Vec<String>, String>;
+    fn default_output_device_name(&self) -> Option<String> {
+        None
+    }
+    fn default_input_device_name(&self) -> Option<String> {
+        None
+    }
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult;
     fn start_playback(
         &self,

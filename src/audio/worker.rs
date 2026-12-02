@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -9,6 +11,8 @@ use super::backend::CpalRodioBackend;
 use super::protocol::{
     AudioBackend, AudioCommand, AudioEvent, AudioPlayer, OutputConfigRequest, effective_volume,
 };
+#[cfg(target_os = "windows")]
+use super::windows_notify::DeviceWatcher;
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -31,11 +35,18 @@ struct AudioWorkerState<B: AudioBackend> {
     known_output_devices: Option<Vec<String>>,
     known_input_devices: Option<Vec<String>>,
     last_device_poll: Instant,
+    os_notifications_active: bool,
+    os_notify_pending: Arc<AtomicBool>,
     slots: HashMap<String, ActiveSlot<B::Player>>,
 }
 
 impl<B: AudioBackend> AudioWorkerState<B> {
-    fn new(backend: B, initial_audio: &AudioRoutingConfig) -> Self {
+    fn new(
+        backend: B,
+        initial_audio: &AudioRoutingConfig,
+        os_notifications_active: bool,
+        os_notify_pending: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             backend,
             master_volume: clamp_volume(initial_audio.master_volume),
@@ -54,6 +65,8 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             known_output_devices: None,
             known_input_devices: None,
             last_device_poll: Instant::now(),
+            os_notifications_active,
+            os_notify_pending,
             slots: HashMap::new(),
         }
     }
@@ -152,7 +165,7 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         changed_outputs: Option<&[String]>,
         changed_inputs: Option<&[String]>,
         event_tx: &Sender<AudioEvent>,
-    ) {
+    ) -> bool {
         let mut outputs_reconfigured = false;
 
         if let Some(outs) = changed_outputs {
@@ -190,8 +203,24 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             }
         }
 
+        if !outputs_reconfigured
+            && self
+                .last_output_request
+                .primary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            && let Some(default_name) = self.backend.default_output_device_name()
+            && self.active_device.as_deref() != Some(default_name.as_str())
+        {
+            self.configure_outputs(self.last_output_request.clone(), event_tx);
+            outputs_reconfigured = true;
+        }
+
+        let mut passthrough_reconfigured = false;
         if self.last_passthrough_config.enabled && !outputs_reconfigured {
-            let input_needs_reconfig = changed_inputs.is_some_and(|ins| {
+            let input_list_needs_reconfig = changed_inputs.is_some_and(|ins| {
                 (!self.passthrough_active && !ins.is_empty())
                     || self
                         .active_passthrough_input
@@ -208,6 +237,20 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                                 && self.active_passthrough_input.as_deref() != Some(req_in)
                         })
             });
+
+            let default_input_changed = self
+                .last_passthrough_config
+                .input_device
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+                && self
+                    .backend
+                    .default_input_device_name()
+                    .is_some_and(|default_in| {
+                        self.active_passthrough_input.as_deref() != Some(default_in.as_str())
+                    });
 
             let explicit_outputs_need_reconfig = changed_outputs.is_some_and(|outs| {
                 !self.last_passthrough_config.output_devices.is_empty()
@@ -228,10 +271,14 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                         || (!self.passthrough_active && !outs.is_empty()))
             });
 
-            if input_needs_reconfig || explicit_outputs_need_reconfig {
+            if input_list_needs_reconfig || default_input_changed || explicit_outputs_need_reconfig
+            {
                 self.configure_passthrough(self.last_passthrough_config.clone(), event_tx);
+                passthrough_reconfigured = true;
             }
         }
+
+        outputs_reconfigured || passthrough_reconfigured
     }
 
     fn refresh_devices(&mut self, event_tx: &Sender<AudioEvent>, reconcile: bool) {
@@ -317,15 +364,15 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             .filter(|ins| self.known_input_devices.as_ref() != Some(*ins))
             .cloned();
 
-        if changed_outputs.is_none() && changed_inputs.is_none() {
-            return;
-        }
-
-        self.reconcile_device_changes(
+        let reconfigured = self.reconcile_device_changes(
             changed_outputs.as_deref(),
             changed_inputs.as_deref(),
             event_tx,
         );
+
+        if changed_outputs.is_none() && changed_inputs.is_none() && !reconfigured {
+            return;
+        }
 
         if let Some(outs) = changed_outputs {
             self.known_output_devices = Some(outs);
@@ -459,6 +506,10 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             AudioCommand::RefreshDevices => {
                 self.refresh_devices(event_tx, true);
             }
+            AudioCommand::OsDeviceChanged => {
+                self.os_notify_pending.store(false, Ordering::Release);
+                self.poll_device_changes(event_tx);
+            }
             AudioCommand::Shutdown => {
                 self.stop_all_slots(event_tx);
                 if self.passthrough_active {
@@ -509,7 +560,8 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             });
         }
 
-        if self.last_device_poll.elapsed() >= DEVICE_POLL_INTERVAL {
+        if !self.os_notifications_active && self.last_device_poll.elapsed() >= DEVICE_POLL_INTERVAL
+        {
             self.last_device_poll = Instant::now();
             self.poll_device_changes(event_tx);
         }
@@ -517,28 +569,62 @@ impl<B: AudioBackend> AudioWorkerState<B> {
 }
 
 fn run_worker<B: AudioBackend>(
-    backend: B,
+    backend_factory: impl FnOnce() -> B,
     initial_audio: AudioRoutingConfig,
+    watcher_cmd_tx: Sender<AudioCommand>,
     cmd_rx: Receiver<AudioCommand>,
     event_tx: Sender<AudioEvent>,
+    use_os_notifications: bool,
 ) {
-    let mut state = AudioWorkerState::new(backend, &initial_audio);
+    let os_notify_pending = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "windows")]
+    let _watcher = if use_os_notifications {
+        DeviceWatcher::new(watcher_cmd_tx, Arc::clone(&os_notify_pending)).ok()
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    let os_notifications_active = _watcher.is_some();
+    #[cfg(not(target_os = "windows"))]
+    let os_notifications_active = {
+        let _ = (watcher_cmd_tx, use_os_notifications);
+        false
+    };
+
+    let backend = backend_factory();
+    let mut state = AudioWorkerState::new(
+        backend,
+        &initial_audio,
+        os_notifications_active,
+        os_notify_pending,
+    );
     state.initialize(initial_audio, &event_tx);
 
     loop {
-        let timeout = if state.needs_polling() {
-            WORKER_POLL_INTERVAL
-        } else {
-            DEVICE_POLL_INTERVAL
-        };
-        match cmd_rx.recv_timeout(timeout) {
-            Ok(cmd) => {
-                if !state.handle_command(cmd, &event_tx) {
-                    break;
+        if !state.needs_polling() && state.os_notifications_active {
+            match cmd_rx.recv() {
+                Ok(cmd) => {
+                    if !state.handle_command(cmd, &event_tx) {
+                        break;
+                    }
                 }
+                Err(_) => break,
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        } else {
+            let timeout = if state.needs_polling() {
+                WORKER_POLL_INTERVAL
+            } else {
+                DEVICE_POLL_INTERVAL
+            };
+            match cmd_rx.recv_timeout(timeout) {
+                Ok(cmd) => {
+                    if !state.handle_command(cmd, &event_tx) {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
 
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -559,7 +645,7 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn try_spawn(initial_audio: AudioRoutingConfig) -> Result<Self, String> {
-        Self::try_spawn_with_backend(CpalRodioBackend::new, initial_audio)
+        Self::try_spawn_with_backend_inner(CpalRodioBackend::new, initial_audio, true)
     }
 
     pub fn try_spawn_with_backend<B>(
@@ -569,14 +655,32 @@ impl AudioEngine {
     where
         B: AudioBackend,
     {
+        Self::try_spawn_with_backend_inner(backend_factory, initial_audio, false)
+    }
+
+    fn try_spawn_with_backend_inner<B>(
+        backend_factory: impl FnOnce() -> B + Send + 'static,
+        initial_audio: AudioRoutingConfig,
+        use_os_notifications: bool,
+    ) -> Result<Self, String>
+    where
+        B: AudioBackend,
+    {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let watcher_cmd_tx = cmd_tx.clone();
 
         let worker = thread::Builder::new()
             .name("soundboard-audio".to_string())
             .spawn(move || {
-                let backend = backend_factory();
-                run_worker(backend, initial_audio, cmd_rx, event_tx);
+                run_worker(
+                    backend_factory,
+                    initial_audio,
+                    watcher_cmd_tx,
+                    cmd_rx,
+                    event_tx,
+                    use_os_notifications,
+                );
             })
             .map_err(|err| format!("failed to spawn audio worker thread: {err}"))?;
 
@@ -588,7 +692,7 @@ impl AudioEngine {
     }
 
     pub fn spawn(initial_audio: AudioRoutingConfig) -> Self {
-        Self::spawn_with_backend(CpalRodioBackend::new, initial_audio)
+        Self::spawn_with_backend_inner(CpalRodioBackend::new, initial_audio, true)
     }
 
     pub fn spawn_with_backend<B>(
@@ -598,15 +702,44 @@ impl AudioEngine {
     where
         B: AudioBackend,
     {
+        Self::spawn_with_backend_inner(backend_factory, initial_audio, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_with_backend_os_notify_for_test<B>(
+        backend_factory: impl FnOnce() -> B + Send + 'static,
+        initial_audio: AudioRoutingConfig,
+    ) -> Self
+    where
+        B: AudioBackend,
+    {
+        Self::spawn_with_backend_inner(backend_factory, initial_audio, true)
+    }
+
+    fn spawn_with_backend_inner<B>(
+        backend_factory: impl FnOnce() -> B + Send + 'static,
+        initial_audio: AudioRoutingConfig,
+        use_os_notifications: bool,
+    ) -> Self
+    where
+        B: AudioBackend,
+    {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
+        let watcher_cmd_tx = cmd_tx.clone();
         let worker_event_tx = event_tx.clone();
 
         match thread::Builder::new()
             .name("soundboard-audio".to_string())
             .spawn(move || {
-                let backend = backend_factory();
-                run_worker(backend, initial_audio, cmd_rx, worker_event_tx);
+                run_worker(
+                    backend_factory,
+                    initial_audio,
+                    watcher_cmd_tx,
+                    cmd_rx,
+                    worker_event_tx,
+                    use_os_notifications,
+                );
             }) {
             Ok(worker) => Self {
                 cmd_tx,
