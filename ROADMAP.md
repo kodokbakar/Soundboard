@@ -119,3 +119,7 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - [x] Implement issue 1 (configurable output keep-alive)
 - [x] fix fail QA-3.1 in `docs/QA_MATRIX.md` (mic passthrough resilience; `PENDING` live mic re-test)
 - [x] add release on github for windows (`.github/workflows/release.yml`; Linux and macOS release targets deferred to a future release)
+
+## V1.0.3
+- [ ] implement issue #2-#9
+- [ ] implement popup that show if a new version of soundboard is available
