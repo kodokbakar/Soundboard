@@ -601,6 +601,24 @@ impl SoundboardApp {
 
         ui.add_space(8.0);
         ui.label(
+            egui::RichText::new("Updates")
+                .size(TYPE_LABEL_SM)
+                .color(palette.on_surface_variant),
+        );
+        ui.horizontal(|ui| {
+            let mut check_updates = self.config.check_updates_on_startup;
+            if theme::m3_switch(ui, &mut check_updates, palette).changed() {
+                self.set_check_updates_on_startup(check_updates);
+            }
+            ui.label(
+                egui::RichText::new("Check updates on startup")
+                    .size(TYPE_BODY_SM)
+                    .color(palette.on_surface),
+            );
+        });
+
+        ui.add_space(8.0);
+        ui.label(
             egui::RichText::new("Configuration Backup")
                 .size(TYPE_LABEL_SM)
                 .color(palette.on_surface_variant),

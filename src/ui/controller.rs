@@ -49,6 +49,7 @@ impl SoundboardApp {
             Ok(backend) => app.set_hotkey_backend(Box::new(backend)),
             Err(err) => app.hotkey_warnings.push(err),
         }
+        app.startup_update_check_pending = app.config.check_updates_on_startup;
         app
     }
 
@@ -112,6 +113,9 @@ impl SoundboardApp {
             missing_files_modal_open: false,
             missing_banner_dismissed: false,
             relocation_status: None,
+            available_update: None,
+            update_check_rx: None,
+            startup_update_check_pending: false,
             window_geometry_dirty: false,
             last_window_geometry_change: None,
             cached_theme: None,
@@ -129,7 +133,75 @@ impl SoundboardApp {
         crate::hotkey::install_global_hotkey_waker(std::sync::Arc::new(move || {
             wake_ctx.request_repaint();
         }));
+        if self.startup_update_check_pending {
+            self.startup_update_check_pending = false;
+            self.start_update_check(ctx.clone());
+        }
         ctx.request_repaint();
+    }
+
+    pub fn start_update_check(&mut self, ctx: egui::Context) {
+        self.start_update_check_with(ctx, crate::updater::fetch_latest_release_json);
+    }
+
+    pub fn start_update_check_with<F>(&mut self, ctx: egui::Context, fetcher: F)
+    where
+        F: FnOnce() -> Result<String, String> + Send + 'static,
+    {
+        if self.update_check_rx.is_some() {
+            return;
+        }
+        let wake_ctx = ctx.clone();
+        let rx = crate::updater::spawn_update_check_with(
+            env!("CARGO_PKG_VERSION").to_string(),
+            fetcher,
+            move || wake_ctx.request_repaint(),
+        );
+        self.update_check_rx = Some(rx);
+    }
+
+    pub fn poll_update_check(&mut self) {
+        let Some(rx) = self.update_check_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(Some(info))) => {
+                let skipped = self.config.skipped_update_version.as_deref();
+                if skipped != Some(info.tag_name.as_str()) && skipped != Some(info.version.as_str())
+                {
+                    self.available_update = Some(info);
+                }
+                self.update_check_rx = None;
+            }
+            Ok(Ok(None)) | Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_check_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    pub fn set_check_updates_on_startup(&mut self, enabled: bool) {
+        self.config.check_updates_on_startup = enabled;
+        self.persist_config();
+    }
+
+    pub fn skip_available_update(&mut self) {
+        if let Some(info) = self.available_update.take() {
+            self.config.skipped_update_version = Some(info.tag_name);
+            self.persist_config();
+        }
+    }
+
+    pub fn dismiss_available_update(&mut self) {
+        self.available_update = None;
+    }
+
+    pub fn open_available_update(&mut self) {
+        if let Some(info) = self.available_update.take()
+            && let Err(err) = crate::updater::open_release_url(&info.html_url)
+        {
+            self.config_warning = Some(err);
+        }
     }
 
     pub fn set_hotkey_backend(&mut self, backend: Box<dyn HotkeyBackend>) {

@@ -573,3 +573,40 @@ fn issue1_keep_alive_legacy_json_defaults_false_and_round_trips() {
     assert!(loaded.audio.keep_alive);
     assert_eq!(loaded, cfg);
 }
+
+#[test]
+fn v1_0_3_update_config_defaults_normalization_validation_and_roundtrip() {
+    let legacy_json = r#"{"schema_version": 1}"#;
+    let decoded: AppConfig = serde_json::from_str(legacy_json).expect("legacy json");
+    assert!(decoded.check_updates_on_startup);
+    assert_eq!(decoded.skipped_update_version, None);
+    assert_eq!(decoded.validate(), Ok(()));
+
+    let mut cfg = AppConfig {
+        skipped_update_version: Some("   ".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg.validate(),
+        Err(ValidationError::BlankOptionalField {
+            target: "skipped_update_version".to_string(),
+        })
+    );
+
+    cfg.normalize();
+    assert_eq!(cfg.skipped_update_version, None);
+    assert_eq!(cfg.validate(), Ok(()));
+
+    let dir = TempDirGuard::new("v103-update-config");
+    let path = dir.path.join("config.json");
+    cfg.check_updates_on_startup = false;
+    cfg.skipped_update_version = Some("  v1.0.4  ".to_string());
+    cfg.normalize();
+    assert_eq!(cfg.skipped_update_version.as_deref(), Some("v1.0.4"));
+
+    save_to_path(&path, &cfg).expect("save update config");
+    let loaded = load_from_path(&path).expect("load update config");
+    assert!(!loaded.check_updates_on_startup);
+    assert_eq!(loaded.skipped_update_version.as_deref(), Some("v1.0.4"));
+    assert_eq!(loaded, cfg);
+}

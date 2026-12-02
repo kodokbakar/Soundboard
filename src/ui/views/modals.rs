@@ -936,4 +936,182 @@ impl SoundboardApp {
             self.confirm_pending_action();
         }
     }
+
+    pub(in crate::ui) fn render_update_available_modal(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &M3Palette,
+    ) {
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+
+        let higher_modal_open = self.slot_editor.is_some()
+            || self.page_settings.is_some()
+            || self.pending_confirmation.is_some()
+            || self.missing_files_modal_open;
+        if !higher_modal_open
+            && self.capturing_hotkey.is_none()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.dismiss_available_update();
+            return;
+        }
+
+        let mut open_clicked = false;
+        let mut skip_clicked = false;
+        let mut later_clicked = false;
+
+        let avail = ctx.content_rect();
+        let max_w = (avail.width() - 24.0).max(260.0);
+        let modal_w = 440.0_f32.min(max_w);
+        let scroll_max_h = (avail.height() - 150.0).max(86.0);
+        let default_pos = egui::pos2(
+            (avail.center().x - modal_w * 0.5).max(avail.left() + 12.0),
+            (avail.top() + 36.0)
+                .min(avail.bottom() - 120.0)
+                .max(avail.top() + 8.0),
+        );
+
+        egui::Window::new("Update Available")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(default_pos)
+            .frame(theme::modal_frame(palette))
+            .default_width(modal_w)
+            .min_width(modal_w)
+            .max_width(modal_w)
+            .show(ctx, |ui| {
+                let scroll = &mut ui.style_mut().spacing.scroll;
+                scroll.floating = false;
+                scroll.bar_width = 8.0;
+                scroll.bar_inner_margin = 14.0;
+                scroll.bar_outer_margin = 2.0;
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Update Available")
+                            .size(TYPE_HEADLINE_SM)
+                            .strong()
+                            .color(palette.on_surface),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_pill_button(
+                            ui,
+                            Icon::X,
+                            20.0,
+                            egui::vec2(40.0, 40.0),
+                            palette.surface_container,
+                            palette.on_surface_variant,
+                            egui::Stroke::new(1.0, palette.outline_variant),
+                        )
+                        .on_hover_text("Close")
+                        .clicked()
+                        {
+                            later_clicked = true;
+                        }
+                    });
+                });
+                ui.separator();
+                ui.add_space(2.0);
+
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(scroll_max_h)
+                    .show(ui, |ui| {
+                        let content_w = ui.available_width().min(modal_w - 44.0);
+                        let inner_card_w = (content_w - 26.0).max(160.0);
+
+                        theme::section_card_frame(palette).show(ui, |ui| {
+                            ui.set_width(inner_card_w);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Current: v{}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))
+                                    .size(TYPE_BODY_SM)
+                                    .color(palette.on_surface_variant),
+                                );
+                                ui.label(
+                                    egui::RichText::new("->")
+                                        .size(TYPE_BODY_SM)
+                                        .color(palette.on_surface_variant),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!("Latest: {}", info.tag_name))
+                                        .size(TYPE_TITLE_MD)
+                                        .strong()
+                                        .color(palette.primary),
+                                );
+                            });
+
+                            if let Some(notes) = &info.release_notes {
+                                ui.add_space(6.0);
+                                theme::overline_label(ui, "RELEASE NOTES", palette);
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(notes)
+                                            .size(TYPE_BODY_SM)
+                                            .color(palette.on_surface_variant),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    });
+
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if theme::pill_button_sized(
+                        ui,
+                        egui::RichText::new("Open Release").size(14.5).strong(),
+                        egui::vec2(0.0, 38.0),
+                        palette.primary,
+                        palette.on_primary,
+                        egui::Stroke::NONE,
+                    )
+                    .clicked()
+                    {
+                        open_clicked = true;
+                    }
+                    if theme::pill_button_sized(
+                        ui,
+                        egui::RichText::new("Skip This Version").size(14.5).strong(),
+                        egui::vec2(0.0, 38.0),
+                        palette.surface_container,
+                        palette.on_surface_variant,
+                        egui::Stroke::new(1.0, palette.outline_variant),
+                    )
+                    .clicked()
+                    {
+                        skip_clicked = true;
+                    }
+                    if theme::pill_button_sized(
+                        ui,
+                        egui::RichText::new("Later").size(14.5).strong(),
+                        egui::vec2(0.0, 38.0),
+                        palette.surface_container,
+                        palette.on_surface_variant,
+                        egui::Stroke::new(1.0, palette.outline_variant),
+                    )
+                    .clicked()
+                    {
+                        later_clicked = true;
+                    }
+                });
+            });
+
+        if open_clicked {
+            self.open_available_update();
+        } else if skip_clicked {
+            self.skip_available_update();
+        } else if later_clicked {
+            self.dismiss_available_update();
+        }
+    }
 }

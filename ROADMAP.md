@@ -30,6 +30,8 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
   - Embedded `assets/soundboard-app.ico` + `VERSIONINFO` (`1.0.1.0`) via zero-dependency `build.rs`, wired `assets/icon-192.png` into `ViewportBuilder::with_icon`, rendered `paint_brand_symbol` in the empty-state card, and updated `README.md` / `DESIGN.md`.
 - **v1.0.2 — Output Keep-Alive, Passthrough Fix & Windows GitHub Release (`DONE`)**
   - Implemented Issue #1 configurable output keep-alive, fixed `QA-3.1` mic passthrough resilience, and added `.github/workflows/release.yml` for Windows `x86_64` GitHub Releases (Linux and macOS deferred).
+- **v1.0.3 — Performance/Stability Fixes (#2–#9) & Update Checker Popup (`DONE`)**
+  - Resolved Issues #2–#9 (Glow hardware acceleration, event-driven UI repaints, cached missing-file state, cached theme styles, audio worker optimizations) and added the background GitHub release update checker with an M3E `Update Available` modal (`src/updater.rs`).
 
 ---
 
@@ -120,6 +122,6 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - [x] fix fail QA-3.1 in `docs/QA_MATRIX.md` (mic passthrough resilience; `PENDING` live mic re-test)
 - [x] add release on github for windows (`.github/workflows/release.yml`; Linux and macOS release targets deferred to a future release)
 
-## V1.0.3
-- [ ] implement issue #2-#9
-- [ ] implement popup that show if a new version of soundboard is available
+## V1.0.3 (`DONE`)
+- [x] implement issue #2-#9
+- [x] implement popup that show if a new version of soundboard is available

@@ -17,6 +17,7 @@ use crate::model::{
     AppConfig, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MAX_WINDOW_COORD, MAX_WINDOW_DIM,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowGeometry,
 };
+use crate::updater::{UpdateCheckResult, UpdateInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyCaptureTarget {
@@ -169,6 +170,9 @@ pub struct SoundboardApp {
     pub missing_files_modal_open: bool,
     pub missing_banner_dismissed: bool,
     pub relocation_status: Option<String>,
+    pub available_update: Option<UpdateInfo>,
+    update_check_rx: Option<std::sync::mpsc::Receiver<UpdateCheckResult>>,
+    startup_update_check_pending: bool,
     window_geometry_dirty: bool,
     last_window_geometry_change: Option<Instant>,
     cached_theme: Option<theme::CachedThemeState>,
@@ -197,6 +201,7 @@ impl SoundboardApp {
 
         self.poll_audio_events();
         self.poll_global_hotkeys();
+        self.poll_update_check();
         if !self.handle_hotkey_capture(ui.ctx()) {
             self.handle_keyboard_shortcuts(ui.ctx());
         }
@@ -216,6 +221,7 @@ impl SoundboardApp {
         self.render_routing_window(ui.ctx(), &palette);
         self.render_missing_files_modal(ui.ctx(), &palette);
         self.render_confirmation_modal(ui.ctx(), &palette);
+        self.render_update_available_modal(ui.ctx(), &palette);
         self.pending_key_origins_for_test.clear();
         clear_os_key_origins();
     }

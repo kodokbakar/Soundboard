@@ -4179,3 +4179,141 @@ fn issue_6_headless_grid_render_with_rich_pad_states_does_not_panic() {
     }
     assert_eq!(app.config.pages[p0].slots.len(), 4);
 }
+
+#[test]
+fn v1_0_3_update_checker_populates_modal_respects_skip_and_handles_offline_err() {
+    let dir = TempDirGuard::new("v103-update-controller");
+    let config_path = dir.path.join("config.json");
+    let mut app =
+        SoundboardApp::with_parts(AppConfig::default(), Some(config_path.clone()), None, None);
+    let ctx = egui::Context::default();
+
+    // 1. Background update check finds a newer version.
+    app.start_update_check_with(ctx.clone(), || {
+        Ok(r#"{
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/kodokbakar/Soundboard/releases/tag/v9.9.9",
+            "body": "Major update",
+            "draft": false,
+            "prerelease": false
+        }"#
+        .to_string())
+    });
+
+    for _ in 0..100 {
+        app.poll_update_check();
+        if app.available_update.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let info = app
+        .available_update
+        .as_ref()
+        .expect("available_update should be populated");
+    assert_eq!(info.tag_name, "v9.9.9");
+    assert_eq!(info.version, "9.9.9");
+    assert_eq!(info.release_notes.as_deref(), Some("Major update"));
+
+    // 2. Modal blocks Ctrl+F quick search shortcut; Escape dismisses it ("Later").
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![key_press(
+                egui::Key::F,
+                egui::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            )],
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+    assert!(app.available_update.is_some());
+    assert!(!ctx.memory(|m| m.has_focus(egui::Id::unique("quick_search_input"))));
+
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![key_press(egui::Key::Escape, egui::Modifiers::NONE)],
+            ..Default::default()
+        },
+        |ui| app.render_ui(ui),
+    );
+    out.textures_delta.clear();
+    assert!(app.available_update.is_none());
+
+    // 3. Skip This Version persists skipped_update_version and suppresses future popup for v9.9.9.
+    app.start_update_check_with(ctx.clone(), || {
+        Ok(r#"{
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/kodokbakar/Soundboard/releases/tag/v9.9.9",
+            "draft": false,
+            "prerelease": false
+        }"#
+        .to_string())
+    });
+    for _ in 0..100 {
+        app.poll_update_check();
+        if app.available_update.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.available_update.is_some());
+    app.skip_available_update();
+    assert!(app.available_update.is_none());
+    assert_eq!(app.config.skipped_update_version.as_deref(), Some("v9.9.9"));
+    let reloaded = load_from_path(&config_path).expect("reload config after skip");
+    assert_eq!(reloaded.skipped_update_version.as_deref(), Some("v9.9.9"));
+
+    // Re-checking v9.9.9 is now suppressed.
+    app.start_update_check_with(ctx.clone(), || {
+        Ok(r#"{
+            "tag_name": "v9.9.9",
+            "html_url": "https://github.com/kodokbakar/Soundboard/releases/tag/v9.9.9",
+            "draft": false,
+            "prerelease": false
+        }"#
+        .to_string())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    app.poll_update_check();
+    assert!(app.available_update.is_none());
+
+    // 4. Offline/network error is silently ignored (no warning, no modal).
+    app.start_update_check_with(ctx, || Err("offline".to_string()));
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    app.poll_update_check();
+    assert!(app.available_update.is_none());
+    assert!(app.config_warning.is_none());
+}
+
+#[test]
+fn v1_0_3_update_available_modal_renders_at_desktop_and_compact_viewports() {
+    let mut app = SoundboardApp::default();
+    app.available_update = Some(soundboard_kb::updater::UpdateInfo {
+        version: "9.9.9".to_string(),
+        tag_name: "v9.9.9".to_string(),
+        html_url: "https://github.com/kodokbakar/Soundboard/releases/tag/v9.9.9".to_string(),
+        release_notes: Some("Line 1\nLine 2\nLong release notes for viewport check.".to_string()),
+    });
+
+    for (w, h) in [(1024.0_f32, 720.0_f32), (320.0_f32, 240.0_f32)] {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+        assert!(app.available_update.is_some());
+    }
+}

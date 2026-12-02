@@ -39,6 +39,10 @@ fn default_cols() -> u16 {
     DEFAULT_PAGE_COLS
 }
 
+fn default_true() -> bool {
+    true
+}
+
 pub fn clamp_volume(value: f32) -> f32 {
     if !value.is_finite() {
         DEFAULT_VOLUME
@@ -83,6 +87,10 @@ pub struct AppConfig {
     pub window: Option<WindowGeometry>,
     #[serde(default)]
     pub theme: ThemeMode,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -95,6 +103,8 @@ impl Default for AppConfig {
             silence_local_hotkey: None,
             window: None,
             theme: ThemeMode::System,
+            check_updates_on_startup: true,
+            skipped_update_version: None,
         }
     }
 }
@@ -458,6 +468,7 @@ impl AppConfig {
         self.audio.passthrough.volume = clamp_volume(self.audio.passthrough.volume);
         normalize_optional_hotkey(&mut self.silence_hotkey);
         normalize_optional_hotkey(&mut self.silence_local_hotkey);
+        normalize_optional_string(&mut self.skipped_update_version);
         if let Some(w) = &mut self.window {
             if !w.width.is_finite() || w.width <= 0.0 {
                 w.width = DEFAULT_WINDOW_WIDTH;
@@ -512,6 +523,14 @@ impl AppConfig {
         {
             return Err(ValidationError::BlankOptionalField {
                 target: "audio.output_device".to_string(),
+            });
+        }
+
+        if let Some(version) = &self.skipped_update_version
+            && version.trim().is_empty()
+        {
+            return Err(ValidationError::BlankOptionalField {
+                target: "skipped_update_version".to_string(),
             });
         }
 
@@ -772,6 +791,8 @@ mod tests {
             silence_local_hotkey: Some(HotkeyBinding::new("  Backspace  ")),
             window: None,
             theme: ThemeMode::System,
+            check_updates_on_startup: true,
+            skipped_update_version: None,
         };
 
         cfg.normalize();

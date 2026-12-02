@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-02
+
+Performance & Stability Hardening (Issues #2–#9) and Startup Update Checker Popup (`Cargo.toml` bumped from `1.0.2` to `1.0.3`).
+
+### Added
+- `src/updater.rs`: zero-new-crate background GitHub release checker (`WinHTTP` on Windows, `curl` on Unix/macOS) with strict semver comparison, `https://github.com/kodokbakar/Soundboard/` URL validation, `ShellExecuteW` / `open` / `xdg-open` browser launch, and non-blocking `mpsc` wake integration.
+- `Update Available` modal (`src/ui/views/modals.rs`): M3E `28px` modal displaying current vs. latest version, scrollable release notes, and `Open Release`, `Skip This Version`, and `Later` actions, plus a `Check updates on startup` toggle in the `Config ▾` popover (`AppConfig::check_updates_on_startup`, `AppConfig::skipped_update_version`).
+- Issues #2–#9: Glow renderer selection, event-driven UI repaints with zero idle polling, cached missing-audio slot IDs, cached M3 theme styles, and audio worker performance improvements.
+
+### Changed
+- `Cargo.toml` & `Cargo.lock`: bumped package version to `1.0.3` (embedding `1.0.3.0` `VersionInfo` in `soundboard-kb.exe`) and enabled `Win32_Networking_WinHttp`, `Win32_UI_Shell`, and `Win32_UI_WindowsAndMessaging` features on `windows`.
+
+### Documentation
+- `ROADMAP.md`, `CHANGELOG.md`, and `DESIGN.md` (§2.5 `Update Available` modal).
+
+### Testing
+- Added unit and integration tests for `updater`, update config persistence/validation, background poll/skip/offline controller behavior, and `1024×720` / `320×240` headless `Update Available` modal rendering.
+
+---
+
 ## [1.0.2] - 2026-12-02
 
 Output Keep-Alive, Mic Passthrough Resilience & Windows GitHub Release (`Cargo.toml` bumped from `1.0.1` to `1.0.2`).
