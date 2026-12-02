@@ -2,7 +2,7 @@
 
 ## Context
 - **Goal**: Desktop soundboard application powered by Rust (`eframe` + `egui`, `rodio`, `cpal`, `global-hotkey`, `rfd`, `serde` + `serde_json`).
-- **Current Objective**: Phases 0–7, `v1.0.1`, `v1.0.2`, and performance optimizations **Issues #2–#9** (`glow` backend, event-driven UI wakeups, Windows `IMMNotificationClient`, cached `missing_slot_ids`, render-loop zero-alloc/caching, trimmed `eframe`/`rodio` features, decode-once multi-output, and `[profile.release]`) are `DONE` on `main` (`9.18 MB` release `.exe`). Ready for user benchmark & `v1.0.3` planning.
+- **Current Objective**: Phases 0–7, `v1.0.1`, `v1.0.2`, Issues #2–#9 performance optimizations, and **`v1.0.3`** (background update checker & M3E `Update Available` popup, `1.0.3` version bump) are `DONE` on `main` (`9.25 MB` release `.exe`, `1.0.3.0`). Ready for user benchmark & release tag push when authorized.
 - **Constraints**:
   - Strict worktree isolation (max 3 concurrent pipelines; single writer per worktree).
   - Forbidden git commands: `stash`, `reset`, force-push, history rewrite.
@@ -39,7 +39,7 @@
 | `issue-7` | Issue #7 — Trim heavy `eframe` default features (`system_fonts`/`fontique`, `accesskit`) and document/verify trade-offs | `main` (merged `integrate/issues-5-6-7` from `feat/issue-7-trim-eframe-features`) | `DONE` | Merged `e4a86b3` → `1391037`; `tester` PASS (140 tests + `9.45 MB` release `.exe`), `reviewer` APPROVE; trimmed `eframe` (`clipboard`, `default_fonts`, `glow`; Linux/BSD `wayland`/`x11`) on `main` |
 | `issue-8` | Issue #8 — Decode audio once per playback instead of per output sink in multi-output mode | `main` (merged `integrate/issues-8-9` from `feat/issue-8-decode-once`) | `DONE` | Merged `d1c12dc` → `f8df142`; `tester` PASS (144 tests), `reviewer` APPROVE; bounded `SharedPcmData`/`SharedPcmSource` + streaming fallback on `main` |
 | `issue-9` | Issue #9 — Add `[profile.release]` (LTO, single codegen-unit, strip) and trim unused `rodio` features | `main` (merged `integrate/issues-8-9` from `feat/issue-9-release-profile-rodio`) | `DONE` | Merged `d1c12dc` → `f8df142`; `tester` PASS (144 tests + `9.18 MB` release `.exe`), `reviewer` APPROVE; `[profile.release]` + trimmed `rodio` (`fmt`/`check`/`clippy -D warnings`/`test --locked -j 1`/`build --release --locked`) pass on `main` |
-| `v1.0.3-update-popup` | `v1.0.3` — Implement new-version update notification popup (`GitHub Releases` check + M3E modal) | `feat/v1-0-3-update-popup` (`../soundboard-KB-wt/v1.0.3-update-popup`) | `WIP` | Commit `2f1f870`: zero-crate WinHTTP + `ShellExecuteW` `src/updater.rs`, `AppConfig` update prefs, M3E `Update Available` modal, `Config ▾` toggle, `1.0.3` bump + docs; `tester` PASS (153 tests + `9.25 MB` release `.exe` `1.0.3.0`), `reviewer` APPROVE; awaiting human merge approval |
+| `v1.0.3-update-popup` | `v1.0.3` — Implement new-version update notification popup (`GitHub Releases` check + M3E modal) | `main` (merged `feat/v1-0-3-update-popup`) | `DONE` | Merged `2f1f870` → `c063986`; `tester` PASS (153 tests + `9.25 MB` release `.exe` `1.0.3.0`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test --locked -j 1`/`build --release --locked` pass on `main` |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
