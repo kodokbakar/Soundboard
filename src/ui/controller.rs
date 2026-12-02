@@ -109,6 +109,7 @@ impl SoundboardApp {
             relocation_status: None,
             window_geometry_dirty: false,
             last_window_geometry_change: None,
+            cached_theme: None,
         };
         app.sync_hotkeys();
         app

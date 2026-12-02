@@ -20,15 +20,11 @@ struct ChipLayout {
 
 fn layout_pad_chip(
     painter: &egui::Painter,
-    text: &str,
+    text: impl Into<String>,
     fill: egui::Color32,
     fg: egui::Color32,
 ) -> ChipLayout {
-    let galley = painter.layout_no_wrap(
-        text.to_string(),
-        egui::FontId::proportional(TYPE_LABEL_SM),
-        fg,
-    );
+    let galley = painter.layout_no_wrap(text.into(), egui::FontId::proportional(TYPE_LABEL_SM), fg);
     let width = galley.size().x + 16.0;
     ChipLayout {
         galley,
@@ -139,9 +135,14 @@ impl SoundboardApp {
                     (dropped, hovering, pos)
                 });
 
-                let page = self.config.pages[page_idx].clone();
-                let grid = resolve_page_grid(&page);
-                let mut cell_rects: Vec<(u16, egui::Rect)> = Vec::with_capacity(grid.len());
+                let page = &self.config.pages[page_idx];
+                let total_cells = page.rows.saturating_mul(page.cols);
+                let grid = resolve_page_grid(page);
+                let mut cell_rects: Vec<(u16, egui::Rect)> = if dropped_paths.is_empty() {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(grid.len())
+                };
 
                 let avail = ui.available_size();
                 let gap = 12.0_f32;
@@ -263,7 +264,9 @@ impl SoundboardApp {
                                         egui::vec2(cell_w, cell_h),
                                         egui::Sense::hover(),
                                     );
-                                    cell_rects.push((cell_idx, card_rect));
+                                    if !dropped_paths.is_empty() {
+                                        cell_rects.push((cell_idx, card_rect));
+                                    }
 
                                     let card_id =
                                         egui::Id::unique(("pad_card", page_idx, cell_idx));
@@ -332,7 +335,7 @@ impl SoundboardApp {
                                         let subtitle = self.slot_subtitle(s);
                                         top_ui.add(
                                             egui::Label::new(
-                                                egui::RichText::new(subtitle)
+                                                egui::RichText::new(subtitle.into_owned())
                                                     .size(TYPE_LABEL_SM)
                                                     .color(subtitle_fg),
                                             )
@@ -369,83 +372,69 @@ impl SoundboardApp {
                                         }
 
                                         // Metadata chips zone: fixed below subtitle, full inner_w, independent of playback state.
-                                        let mut meta_chips: Vec<ChipLayout> = Vec::new();
-                                        if s.looped {
-                                            meta_chips.push(layout_pad_chip(
-                                                ui.painter(),
-                                                "LOOP",
-                                                chip_bg,
-                                                card_fg,
-                                            ));
-                                        }
-                                        if s.stop_others_on_play {
-                                            meta_chips.push(layout_pad_chip(
-                                                ui.painter(),
-                                                "STOP OTHERS",
-                                                chip_bg,
-                                                card_fg,
-                                            ));
-                                        }
-                                        if let Some(hk) = &s.hotkey {
-                                            meta_chips.push(layout_pad_chip(
-                                                ui.painter(),
-                                                &format!("G: {}", hk.shortcut),
-                                                chip_bg,
-                                                card_fg,
-                                            ));
-                                        }
-                                        if let Some(lhk) = &s.local_hotkey {
-                                            meta_chips.push(layout_pad_chip(
-                                                ui.painter(),
-                                                &format!("L: {}", lhk.shortcut),
-                                                chip_bg,
-                                                card_fg,
-                                            ));
-                                        }
-
-                                        if !meta_chips.is_empty() && ui.is_rect_visible(card_rect) {
+                                        if ui.is_rect_visible(card_rect)
+                                            && (s.looped
+                                                || s.stop_others_on_play
+                                                || s.hotkey.is_some()
+                                                || s.local_hotkey.is_some())
+                                        {
                                             let chip_gap = 5.0_f32;
                                             let row_h = 24.0_f32;
-                                            let mut meta_rows: Vec<Vec<ChipLayout>> = Vec::new();
-                                            let mut cur_row: Vec<ChipLayout> = Vec::new();
-                                            let mut cur_w = 0.0_f32;
-                                            for chip in meta_chips {
-                                                let needed = if cur_row.is_empty() {
-                                                    chip.width
-                                                } else {
-                                                    cur_w + chip_gap + chip.width
-                                                };
-                                                if !cur_row.is_empty() && needed > inner_w {
-                                                    meta_rows.push(cur_row);
-                                                    cur_w = chip.width;
-                                                    cur_row = vec![chip];
-                                                } else {
-                                                    cur_w = needed;
-                                                    cur_row.push(chip);
+                                            let mut x = inner_rect.left();
+                                            let mut y = top_content_bottom + 8.0;
+                                            let mut row_has_chip = false;
+                                            let mut emit_chip = |chip: ChipLayout| {
+                                                if row_has_chip
+                                                    && (x - inner_rect.left()) + chip.width
+                                                        > inner_w
+                                                {
+                                                    x = inner_rect.left();
+                                                    y += row_h;
+                                                    row_has_chip = false;
                                                 }
-                                            }
-                                            if !cur_row.is_empty() {
-                                                meta_rows.push(cur_row);
-                                            }
-
-                                            let meta_top_y = top_content_bottom + 8.0;
-                                            for (row_idx, chip_row) in
-                                                meta_rows.into_iter().enumerate()
-                                            {
-                                                let y = meta_top_y + row_idx as f32 * row_h;
                                                 if y + 20.0 > footer_top_y - 2.0 {
-                                                    break;
+                                                    return;
                                                 }
-                                                let mut x = inner_rect.left();
-                                                for chip in chip_row {
-                                                    let w = chip.width;
-                                                    paint_pad_chip_at(
-                                                        ui.painter(),
-                                                        egui::pos2(x, y),
-                                                        chip,
-                                                    );
-                                                    x += w + chip_gap;
-                                                }
+                                                let w = chip.width;
+                                                paint_pad_chip_at(
+                                                    ui.painter(),
+                                                    egui::pos2(x, y),
+                                                    chip,
+                                                );
+                                                x += w + chip_gap;
+                                                row_has_chip = true;
+                                            };
+                                            if s.looped {
+                                                emit_chip(layout_pad_chip(
+                                                    ui.painter(),
+                                                    "LOOP",
+                                                    chip_bg,
+                                                    card_fg,
+                                                ));
+                                            }
+                                            if s.stop_others_on_play {
+                                                emit_chip(layout_pad_chip(
+                                                    ui.painter(),
+                                                    "STOP OTHERS",
+                                                    chip_bg,
+                                                    card_fg,
+                                                ));
+                                            }
+                                            if let Some(hk) = &s.hotkey {
+                                                emit_chip(layout_pad_chip(
+                                                    ui.painter(),
+                                                    format!("G: {}", hk.shortcut),
+                                                    chip_bg,
+                                                    card_fg,
+                                                ));
+                                            }
+                                            if let Some(lhk) = &s.local_hotkey {
+                                                emit_chip(layout_pad_chip(
+                                                    ui.painter(),
+                                                    format!("L: {}", lhk.shortcut),
+                                                    chip_bg,
+                                                    card_fg,
+                                                ));
                                             }
                                         }
 
@@ -690,7 +679,6 @@ impl SoundboardApp {
                     && let Some(&(target_cell, _)) =
                         cell_rects.iter().find(|(_, rect)| rect.contains(pos))
                 {
-                    let total_cells = page.rows.saturating_mul(page.cols);
                     for (offset, path) in dropped_paths.into_iter().enumerate() {
                         if path.as_os_str().is_empty() || path.is_dir() {
                             continue;
@@ -707,16 +695,16 @@ impl SoundboardApp {
             });
     }
 
-    fn slot_subtitle(&self, slot: &crate::model::SoundSlot) -> String {
+    fn slot_subtitle(&self, slot: &crate::model::SoundSlot) -> std::borrow::Cow<'_, str> {
         let Some(path) = &slot.audio_path else {
-            return "No audio file".to_string();
+            return std::borrow::Cow::Borrowed("No audio file");
         };
         let filename = path
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_else(|| path.to_string_lossy());
         if !path.is_file() {
-            return format!("Missing: {filename}");
+            return std::borrow::Cow::Owned(format!("Missing: {filename}"));
         }
         if let Some(target_id) = &slot.trigger_slot_id
             && let Some(target_label) = self.config.pages.iter().find_map(|p| {
@@ -726,10 +714,10 @@ impl SoundboardApp {
                     .map(|s| s.label.as_str())
             })
         {
-            return format!("{filename} · Chains -> {target_label}");
+            return std::borrow::Cow::Owned(format!("{filename} · Chains -> {target_label}"));
         }
         let vol = (slot.volume * 100.0).round() as u32;
-        format!("{filename} · {vol}%")
+        std::borrow::Cow::Owned(format!("{filename} · {vol}%"))
     }
 }
 
