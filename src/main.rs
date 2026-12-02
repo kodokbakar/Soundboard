@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use soundboard_kb::config::load_startup_config;
 use soundboard_kb::ui::{SoundboardApp, build_native_options};
 
