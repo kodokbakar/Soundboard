@@ -70,6 +70,10 @@ impl SoundboardApp {
             .map(|h| h.shortcut.clone())
             .unwrap_or_default();
         let missing_audio_slots = find_missing_audio_paths(&config);
+        let missing_slot_ids = missing_audio_slots
+            .iter()
+            .map(|m| m.slot_id.clone())
+            .collect();
         let mut app = Self {
             config,
             config_path,
@@ -104,6 +108,7 @@ impl SoundboardApp {
             pending_key_origins_for_test: std::collections::VecDeque::new(),
             pending_confirmation: None,
             missing_audio_slots,
+            missing_slot_ids,
             missing_files_modal_open: false,
             missing_banner_dismissed: false,
             relocation_status: None,
@@ -178,6 +183,7 @@ impl SoundboardApp {
         let Some(audio) = &self.audio else {
             return;
         };
+        let mut needs_missing_refresh = false;
         while let Some(event) = audio.try_recv_event() {
             match event {
                 AudioEvent::DevicesUpdated {
@@ -242,12 +248,27 @@ impl SoundboardApp {
                 }
                 AudioEvent::PlaybackError { slot_id, message } => {
                     if let Some(id) = slot_id {
+                        if !needs_missing_refresh
+                            && self
+                                .config
+                                .pages
+                                .iter()
+                                .flat_map(|p| &p.slots)
+                                .find(|s| s.id == id)
+                                .and_then(|s| s.audio_path.as_ref())
+                                .is_some_and(|p| !p.is_file())
+                        {
+                            needs_missing_refresh = true;
+                        }
                         self.playing_slots.remove(&id);
                         self.paused_slots.remove(&id);
                     }
                     self.audio_error = Some(message);
                 }
             }
+        }
+        if needs_missing_refresh {
+            self.refresh_missing_paths();
         }
     }
 
@@ -1028,6 +1049,11 @@ impl SoundboardApp {
 
     pub fn refresh_missing_paths(&mut self) {
         self.missing_audio_slots = find_missing_audio_paths(&self.config);
+        self.missing_slot_ids = self
+            .missing_audio_slots
+            .iter()
+            .map(|m| m.slot_id.clone())
+            .collect();
     }
 
     pub fn export_config_to_path(&mut self, path: &Path) -> Result<(), String> {

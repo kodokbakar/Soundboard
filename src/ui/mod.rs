@@ -165,6 +165,7 @@ pub struct SoundboardApp {
     pub pending_key_origins_for_test: VecDeque<(egui::Key, bool)>,
     pub pending_confirmation: Option<PendingConfirmation>,
     pub missing_audio_slots: Vec<MissingAudioSlot>,
+    pub missing_slot_ids: HashSet<String>,
     pub missing_files_modal_open: bool,
     pub missing_banner_dismissed: bool,
     pub relocation_status: Option<String>,
