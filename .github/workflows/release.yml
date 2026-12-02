@@ -43,6 +43,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = ($metadata.packages | Where-Object { $_.name -eq 'soundboard-kb' } | Select-Object -ExpandProperty version)
           if ([string]::IsNullOrWhiteSpace($version)) {
             Write-Error "Failed to read soundboard-kb version from cargo metadata."
@@ -75,14 +76,21 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Checks & release build
+      - name: Check formatting
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test --locked -j 1
-          cargo build --release --locked
+        run: cargo fmt --check
+
+      - name: Run clippy
+        shell: pwsh
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        shell: pwsh
+        run: cargo test --locked -j 1
+
+      - name: Build release binary
+        shell: pwsh
+        run: cargo build --release --locked
 
       - name: Verify binary & VersionInfo
         shell: pwsh
