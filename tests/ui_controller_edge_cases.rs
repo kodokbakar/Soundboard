@@ -4054,3 +4054,128 @@ fn issue_5_grid_uses_cached_missing_state_and_refreshes_on_playback_error() {
     assert!(has_text(&out2, "MISSING"));
     assert!(has_text(&out2, "RELINK"));
 }
+
+#[test]
+fn issue_6_theme_cache_reuses_style_arc_on_steady_frames_and_invalidates_on_changes() {
+    use soundboard_kb::model::ThemeMode;
+
+    let dark_panel_fill = egui::Color32::from_rgb(0x0E, 0x15, 0x14);
+    let light_panel_fill = egui::Color32::from_rgb(0xF4, 0xFB, 0xF9);
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+
+    let run_theme_frame =
+        |ctx: &egui::Context, app: &mut SoundboardApp, system_theme: Option<egui::Theme>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    system_theme,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            out.textures_delta.clear();
+        };
+
+    let ctx = egui::Context::default();
+    let mut app = SoundboardApp::default();
+
+    // Dark mode: first frame styles context; steady frame reuses exact Style Arc.
+    app.set_theme_mode(ThemeMode::Dark);
+    run_theme_frame(&ctx, &mut app, None);
+    let dark_style_1 = ctx.style_of(egui::Theme::Dark);
+    assert_eq!(dark_style_1.visuals.panel_fill, dark_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, None);
+    let dark_style_2 = ctx.style_of(egui::Theme::Dark);
+    assert!(Arc::ptr_eq(&dark_style_1, &dark_style_2));
+
+    // Light mode: switching updates style immediately; steady frame reuses exact Style Arc.
+    app.set_theme_mode(ThemeMode::Light);
+    run_theme_frame(&ctx, &mut app, None);
+    let light_style_1 = ctx.style_of(egui::Theme::Light);
+    assert_eq!(light_style_1.visuals.panel_fill, light_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, None);
+    let light_style_2 = ctx.style_of(egui::Theme::Light);
+    assert!(Arc::ptr_eq(&light_style_1, &light_style_2));
+
+    // System mode: steady frames reuse Style Arc, flipping system_theme updates immediately.
+    app.set_theme_mode(ThemeMode::System);
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Dark));
+    let sys_dark_1 = ctx.style_of(egui::Theme::Dark);
+    assert_eq!(sys_dark_1.visuals.panel_fill, dark_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Dark));
+    let sys_dark_2 = ctx.style_of(egui::Theme::Dark);
+    assert!(Arc::ptr_eq(&sys_dark_1, &sys_dark_2));
+
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Light));
+    let sys_light_1 = ctx.style_of(egui::Theme::Light);
+    assert_eq!(sys_light_1.visuals.panel_fill, light_panel_fill);
+
+    run_theme_frame(&ctx, &mut app, Some(egui::Theme::Light));
+    let sys_light_2 = ctx.style_of(egui::Theme::Light);
+    assert!(Arc::ptr_eq(&sys_light_1, &sys_light_2));
+
+    // Reusing the same SoundboardApp on a new egui::Context styles the new context.
+    let ctx2 = egui::Context::default();
+    run_theme_frame(&ctx2, &mut app, Some(egui::Theme::Light));
+    let ctx2_style = ctx2.style_of(egui::Theme::Light);
+    assert_eq!(ctx2_style.visuals.panel_fill, light_panel_fill);
+    assert!(!Arc::ptr_eq(&sys_light_2, &ctx2_style));
+}
+
+#[test]
+fn issue_6_headless_grid_render_with_rich_pad_states_does_not_panic() {
+    let dir = TempDirGuard::new("issue6-grid-render");
+    let sound_path = dir.path.join("horn.wav");
+    fs::write(&sound_path, b"fake").expect("write sound file");
+    let missing_path = dir.path.join("missing.wav");
+
+    let mut app = SoundboardApp::default();
+    let p0 = app.add_page(Some("Rich Grid"));
+    app.assign_audio_file_to_cell(p0, 0, sound_path.clone());
+    app.assign_audio_file_to_cell(p0, 1, sound_path);
+    app.assign_audio_file_to_cell(p0, 2, missing_path);
+
+    let s0_id = app.config.pages[p0].slots[0].id.clone();
+    let s1_id = app.config.pages[p0].slots[1].id.clone();
+
+    app.open_slot_editor(p0, 0);
+    {
+        let ed = app.slot_editor.as_mut().unwrap();
+        ed.looped = true;
+        ed.stop_others_on_play = true;
+        ed.hotkey_text = "F1".to_string();
+        ed.local_hotkey_text = "F2".to_string();
+        ed.color = Some([250, 220, 40, 255]);
+    }
+    app.save_slot_editor().expect("save slot 0");
+
+    app.open_slot_editor(p0, 1);
+    app.slot_editor.as_mut().unwrap().trigger_slot_id = Some(s0_id.clone());
+    app.save_slot_editor().expect("save slot 1");
+
+    // Slot 3 with no audio file
+    app.open_slot_editor(p0, 3);
+    app.slot_editor.as_mut().unwrap().label = "No File Pad".to_string();
+    app.save_slot_editor().expect("save slot 3");
+
+    app.playing_slots.insert(s0_id);
+    app.playing_slots.insert(s1_id.clone());
+    app.paused_slots.insert(s1_id);
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        );
+        out.textures_delta.clear();
+    }
+    assert_eq!(app.config.pages[p0].slots.len(), 4);
+}

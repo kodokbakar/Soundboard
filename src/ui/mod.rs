@@ -171,6 +171,7 @@ pub struct SoundboardApp {
     pub relocation_status: Option<String>,
     window_geometry_dirty: bool,
     last_window_geometry_change: Option<Instant>,
+    cached_theme: Option<theme::CachedThemeState>,
 }
 
 impl Default for SoundboardApp {
@@ -203,7 +204,8 @@ impl SoundboardApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
-        let palette = theme::apply_m3_theme(ui.ctx(), self.config.theme);
+        let palette =
+            theme::apply_m3_theme_cached(ui.ctx(), self.config.theme, &mut self.cached_theme);
 
         self.render_top_bar(ui, &palette);
         self.render_quick_search_results(ui, &palette);
