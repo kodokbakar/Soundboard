@@ -2424,7 +2424,7 @@ dependencies = [
 
 [[package]]
 name = "soundboard-kb"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "cpal",
  "eframe",
