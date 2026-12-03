@@ -12,6 +12,12 @@ Desktop soundboard application in Rust (`eframe`/`egui`, `rodio`, `cpal`) with m
 - **Audio routing & mic passthrough** — Simultaneous primary + extra output devices, configurable buffer sizes, live/muted mic passthrough, and automatic recovery on device unplug/replug.
 - **Portability & themes** — `System`, `Dark`, and `Light` themes, JSON export/import, and batch/per-slot relinking for missing audio files.
 
+## Audio Playback Behavior
+
+When keep-alive is off and playback and mic passthrough are idle, unused output streams are suspended. On Windows, Soundboard releases the idle WASAPI stream and reopens it when playback resumes. Keep-alive keeps output active.
+
+Short clips are decoded once and reused from a cache capped at 24 MiB, with a 4 MiB decoded-sample limit per clip. Larger clips stream normally. Cached clips are refreshed when the file size or modification time changes. Playback sources signal completion to the audio worker, avoiding periodic polling of active players.
+
 ## Getting Started
 
 ### Prebuilt Releases

@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use rodio::Player;
 
@@ -166,12 +168,44 @@ pub trait AudioBackend {
         None
     }
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult;
+    /// Wake the worker when an output stream has an asynchronous failure to report.
+    fn set_output_error_waker(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+    /// Return device names and fatal errors from current streams, retiring those streams.
+    fn take_output_stream_errors(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// Start playback outputs, or suspend unused outputs after their sources have finished.
+    /// Active passthrough targets are excluded from suspension.
+    /// Calls are idempotent.
+    fn set_output_streams_active(&mut self, _active: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// Allow buffered samples to reach the hardware before pausing the output.
+    fn output_drain_time(&self) -> Duration {
+        Duration::ZERO
+    }
     fn start_playback(
         &self,
         path: &Path,
         volume: f32,
         looped: bool,
     ) -> Result<Vec<Self::Player>, String>;
+    /// Returns whether the backend will notify the worker after a player source ends.
+    /// Legacy backends can keep using the original polling contract.
+    fn start_playback_with_completion(
+        &self,
+        path: &Path,
+        volume: f32,
+        looped: bool,
+        _on_completion: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Vec<Self::Player>, bool), String> {
+        self.start_playback(path, volume, looped)
+            .map(|players| (players, false))
+    }
+    /// Returns whether asynchronous capture errors wake the audio worker.
+    fn set_passthrough_error_waker(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+        false
+    }
     fn configure_passthrough(&mut self, config: &InputPassthroughConfig) -> PassthroughOpenResult;
     fn update_passthrough_controls(&mut self, muted: bool, volume: f32);
     fn take_passthrough_async_error(&mut self) -> Option<String> {

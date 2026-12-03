@@ -20,7 +20,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use rodio::Source;
 
@@ -32,6 +32,7 @@ mod tests {
         paused: bool,
         stopped: bool,
         empty: bool,
+        empty_checks: usize,
         looped: bool,
         path: PathBuf,
     }
@@ -49,6 +50,7 @@ mod tests {
                     paused: false,
                     stopped: false,
                     empty: false,
+                    empty_checks: 0,
                     looped,
                     path,
                 })),
@@ -88,11 +90,13 @@ mod tests {
         }
 
         fn empty(&self) -> bool {
-            self.state.lock().unwrap().empty
+            let mut guard = self.state.lock().unwrap();
+            guard.empty_checks += 1;
+            guard.empty
         }
     }
 
-    #[derive(Debug, Default, Clone)]
+    #[derive(Default, Clone)]
     struct FakeBackendControls {
         devices: Vec<String>,
         input_devices: Vec<String>,
@@ -104,8 +108,19 @@ mod tests {
         fail_open_devices: Vec<String>,
         fail_paths: Vec<PathBuf>,
         open_calls: Vec<OutputConfigRequest>,
+        output_active: bool,
+        output_transitions: Vec<(bool, Instant)>,
+        output_drain_time: Duration,
+        fail_output_start: bool,
+        output_errors: Vec<(String, String)>,
+        output_error_waker: Option<Arc<dyn Fn() + Send + Sync>>,
+        notifications_enabled: bool,
+        playback_completions: Vec<Arc<dyn Fn() + Send + Sync>>,
+        passthrough_error_waker: Option<Arc<dyn Fn() + Send + Sync>>,
+        passthrough_error_checks: usize,
         created_players: Vec<(PathBuf, FakePlayer)>,
         passthrough_active: bool,
+        passthrough_uses_playback: bool,
         passthrough_muted: bool,
         passthrough_volume: f32,
         passthrough_async_error: Option<String>,
@@ -169,6 +184,7 @@ mod tests {
         fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult {
             let mut guard = self.controls.lock().unwrap();
             guard.open_calls.push(request.clone());
+            guard.output_active = false;
             self.active_outputs.clear();
 
             let requested = request
@@ -235,12 +251,48 @@ mod tests {
                 }
             }
 
+            guard.output_active = request.keep_alive;
             OutputOpenResult {
                 active_devices: self.active_outputs.clone(),
                 primary_active: Some(primary_name),
                 warnings,
                 error: None,
             }
+        }
+
+        fn set_output_error_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+            self.controls.lock().unwrap().output_error_waker = Some(wake);
+        }
+
+        fn take_output_stream_errors(&mut self) -> Vec<(String, String)> {
+            let mut guard = self.controls.lock().unwrap();
+            let errors = std::mem::take(&mut guard.output_errors);
+            if errors
+                .iter()
+                .any(|(name, _)| self.active_outputs.contains(name))
+            {
+                guard.output_active = false;
+            }
+            errors
+        }
+
+        fn set_output_streams_active(&mut self, active: bool) -> Result<(), String> {
+            let mut guard = self.controls.lock().unwrap();
+            if active && guard.fail_output_start {
+                return Err("simulated output stream start failure".to_string());
+            }
+            if !active && guard.passthrough_uses_playback {
+                return Ok(());
+            }
+            if guard.output_active != active {
+                guard.output_active = active;
+                guard.output_transitions.push((active, Instant::now()));
+            }
+            Ok(())
+        }
+
+        fn output_drain_time(&self) -> Duration {
+            self.controls.lock().unwrap().output_drain_time
         }
 
         fn start_playback(
@@ -254,6 +306,9 @@ mod tests {
             }
 
             let mut guard = self.controls.lock().unwrap();
+            if !guard.output_active {
+                return Err("playback attempted on an inactive output stream".to_string());
+            }
             if guard.fail_paths.iter().any(|p| p == path) {
                 return Err(format!("failed to decode audio file '{}'", path.display()));
             }
@@ -269,6 +324,29 @@ mod tests {
             Ok(players)
         }
 
+        fn start_playback_with_completion(
+            &self,
+            path: &Path,
+            volume: f32,
+            looped: bool,
+            completion: Arc<dyn Fn() + Send + Sync>,
+        ) -> Result<(Vec<Self::Player>, bool), String> {
+            let players = self.start_playback(path, volume, looped)?;
+            let mut guard = self.controls.lock().unwrap();
+            if guard.notifications_enabled {
+                guard.playback_completions.push(completion);
+            }
+            Ok((players, guard.notifications_enabled))
+        }
+
+        fn set_passthrough_error_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+            let mut guard = self.controls.lock().unwrap();
+            if guard.notifications_enabled {
+                guard.passthrough_error_waker = Some(wake);
+            }
+            guard.notifications_enabled
+        }
+
         fn configure_passthrough(
             &mut self,
             config: &InputPassthroughConfig,
@@ -276,6 +354,7 @@ mod tests {
             let mut guard = self.controls.lock().unwrap();
             guard.passthrough_muted = config.muted;
             guard.passthrough_volume = clamp_volume(config.volume);
+            guard.passthrough_uses_playback = false;
             if !config.enabled {
                 guard.passthrough_active = false;
                 return PassthroughOpenResult {
@@ -286,11 +365,14 @@ mod tests {
                     error: None,
                 };
             }
-            let targets = if config.output_devices.is_empty() {
+            let mut targets = if config.output_devices.is_empty() {
                 self.active_outputs.clone()
             } else {
                 config.output_devices.clone()
             };
+            if guard.fail_output_start {
+                targets.retain(|name| !self.active_outputs.contains(name));
+            }
             if targets.is_empty() {
                 guard.passthrough_active = false;
                 return PassthroughOpenResult {
@@ -301,6 +383,14 @@ mod tests {
                     error: Some("no usable output device available for passthrough".to_string()),
                 };
             }
+            guard.passthrough_uses_playback = targets
+                .iter()
+                .any(|name| self.active_outputs.contains(name));
+            if guard.passthrough_uses_playback && !guard.output_active {
+                guard.output_active = true;
+                guard.output_transitions.push((true, Instant::now()));
+            }
+
             let input = config
                 .input_device
                 .clone()
@@ -323,7 +413,9 @@ mod tests {
         }
 
         fn take_passthrough_async_error(&mut self) -> Option<String> {
-            self.controls.lock().unwrap().passthrough_async_error.take()
+            let mut guard = self.controls.lock().unwrap();
+            guard.passthrough_error_checks += 1;
+            guard.passthrough_async_error.take()
         }
     }
 
@@ -343,6 +435,493 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("timed out waiting for expected AudioEvent; received: {events:?}");
+    }
+
+    fn wait_for_output_pause(controls: &Mutex<FakeBackendControls>) -> Instant {
+        for _ in 0..100 {
+            {
+                let guard = controls.lock().unwrap();
+                if let Some(&(false, at)) = guard.output_transitions.last() {
+                    return at;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("audio worker did not pause idle outputs");
+    }
+
+    #[test]
+    fn output_streams_resume_for_playback_and_drain_on_completion() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        let drain_time = Duration::from_millis(75);
+        controls.lock().unwrap().output_drain_time = drain_time;
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                extra_output_devices: vec!["Headphones".to_string()],
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(!controls.lock().unwrap().output_active);
+
+        let play = AudioCommand::Play {
+            slot_id: "slot".to_string(),
+            path: PathBuf::from("clip.wav"),
+            volume: 1.0,
+            looped: false,
+        };
+        engine.send(play.clone()).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+
+        let slot_id = "slot".to_string();
+        engine
+            .send(AudioCommand::Pause {
+                slot_id: slot_id.clone(),
+            })
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackPaused { .. })
+        });
+        assert!(controls.lock().unwrap().output_active);
+        engine.send(AudioCommand::Resume { slot_id }).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackResumed { .. })
+        });
+
+        let players = {
+            let guard = controls.lock().unwrap();
+            assert_eq!(guard.created_players.len(), 2);
+            guard.created_players.clone()
+        };
+        players[0].1.mark_finished();
+        // Synchronize with another worker turn while one output is still playing.
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(controls.lock().unwrap().output_active);
+
+        let finished_at = Instant::now();
+        players[1].1.mark_finished();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStopped { .. })
+        });
+        assert!(wait_for_output_pause(&controls).duration_since(finished_at) >= drain_time);
+
+        engine.send(play).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        engine.send(AudioCommand::SilenceAll).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStopped { .. })
+        });
+        wait_for_output_pause(&controls);
+        let transitions: Vec<bool> = controls
+            .lock()
+            .unwrap()
+            .output_transitions
+            .iter()
+            .map(|(active, _)| *active)
+            .collect();
+        assert_eq!(transitions, vec![true, false, true, false]);
+    }
+
+    #[test]
+    fn output_stream_start_and_decode_failures_leave_worker_idle() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        let path = PathBuf::from("broken.wav");
+        {
+            let mut guard = controls.lock().unwrap();
+            guard.fail_output_start = true;
+            guard.fail_paths.push(path.clone());
+        }
+        let engine =
+            AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        let play = AudioCommand::Play {
+            slot_id: "slot".to_string(),
+            path,
+            volume: 1.0,
+            looped: false,
+        };
+        engine.send(play.clone()).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PlaybackError { slot_id: Some(_), message }
+                    if message == "simulated output stream start failure"
+            )
+        });
+        assert!(controls.lock().unwrap().output_transitions.is_empty());
+
+        controls.lock().unwrap().fail_output_start = false;
+        engine.send(play).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PlaybackError { slot_id: Some(_), message }
+                    if message.contains("failed to decode")
+            )
+        });
+        wait_for_output_pause(&controls);
+        let guard = controls.lock().unwrap();
+        assert!(guard.created_players.is_empty());
+        assert_eq!(guard.output_transitions.len(), 2);
+    }
+
+    #[test]
+    fn passthrough_demand_and_keep_alive_hold_output_streams_active() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        let engine =
+            AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        let config = InputPassthroughConfig {
+            enabled: true,
+            muted: true,
+            ..Default::default()
+        };
+        engine
+            .send(AudioCommand::ConfigurePassthrough(config.clone()))
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PassthroughStatusChanged { active: true, .. }
+            )
+        });
+        {
+            let mut guard = controls.lock().unwrap();
+            assert!(guard.output_active);
+            guard.passthrough_async_error = Some("simulated input failure".to_string());
+        }
+        recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PassthroughStatusChanged {
+                    active: false,
+                    error: Some(_),
+                    ..
+                }
+            )
+        });
+        wait_for_output_pause(&controls);
+
+        engine
+            .send(AudioCommand::ConfigureOutputs(OutputConfigRequest {
+                keep_alive: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PassthroughStatusChanged { active: true, .. }
+            )
+        });
+        engine
+            .send(AudioCommand::ConfigurePassthrough(InputPassthroughConfig {
+                enabled: false,
+                ..config
+            }))
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev,
+                AudioEvent::PassthroughStatusChanged { active: false, .. }
+            )
+        });
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(controls.lock().unwrap().output_active);
+
+        engine
+            .send(AudioCommand::ConfigureOutputs(
+                OutputConfigRequest::default(),
+            ))
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::OutputDeviceChanged { .. })
+        });
+        assert!(!controls.lock().unwrap().output_active);
+    }
+
+    #[test]
+    fn passthrough_only_output_ignores_unusable_playback_output() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Cable"]);
+        controls.lock().unwrap().fail_output_start = true;
+        let engine =
+            AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        engine
+            .send(AudioCommand::ConfigurePassthrough(InputPassthroughConfig {
+                enabled: true,
+                output_devices: vec!["Cable".to_string()],
+                ..Default::default()
+            }))
+            .unwrap();
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PassthroughStatusChanged { .. })
+        });
+        assert!(matches!(
+            events.last(),
+            Some(AudioEvent::PassthroughStatusChanged { active: true, active_output_devices, .. })
+                if active_output_devices == &["Cable".to_string()]
+        ));
+        let guard = controls.lock().unwrap();
+        assert!(guard.passthrough_active);
+        assert!(!guard.output_active);
+    }
+
+    fn fail_output(controls: &Mutex<FakeBackendControls>, name: &str) {
+        let wake = {
+            let mut guard = controls.lock().unwrap();
+            guard
+                .output_errors
+                .push((name.to_string(), format!("{name} stream failed")));
+            guard
+                .output_error_waker
+                .clone()
+                .expect("worker registered output error waker")
+        };
+        wake();
+    }
+
+    #[test]
+    fn async_output_failures_stop_affected_sources_and_allow_playback_to_restart() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Cable"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    output_devices: vec!["Cable".to_string()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        let play = AudioCommand::Play {
+            slot_id: "slot".to_string(),
+            path: PathBuf::from("clip.wav"),
+            volume: 1.0,
+            looped: false,
+        };
+        engine.send(play.clone()).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+
+        fail_output(&controls, "Speakers");
+        let events = recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PlaybackError { message, .. } if message == "Speakers stream failed"
+            )
+        });
+        assert!(
+            events.iter().any(
+                |ev| matches!(ev, AudioEvent::PlaybackStopped { slot_id } if slot_id == "slot")
+            )
+        );
+        {
+            let guard = controls.lock().unwrap();
+            assert!(guard.created_players[0].1.snapshot().stopped);
+            assert!(guard.passthrough_active);
+        }
+
+        engine.send(play).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        fail_output(&controls, "Cable");
+        recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PassthroughStatusChanged { active: false, error: Some(err), .. }
+                    if err == "Cable stream failed"
+            )
+        });
+        let guard = controls.lock().unwrap();
+        assert!(!guard.created_players[1].1.snapshot().stopped);
+        assert!(!guard.passthrough_active);
+    }
+
+    #[test]
+    fn idle_keep_alive_reports_fatal_output_stream_error() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                keep_alive: true,
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        fail_output(&controls, "Speakers");
+        recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PlaybackError { slot_id: None, message } if message == "Speakers stream failed"
+            )
+        });
+
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "slot".to_string(),
+                path: PathBuf::from("clip.wav"),
+                volume: 1.0,
+                looped: false,
+            })
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        assert!(controls.lock().unwrap().output_active);
+    }
+
+    #[test]
+    fn notified_playback_waits_for_all_outputs_and_ignores_older_playback() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        controls.lock().unwrap().notifications_enabled = true;
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                extra_output_devices: vec!["Headphones".to_string()],
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        let play = AudioCommand::Play {
+            slot_id: "slot".to_string(),
+            path: PathBuf::from("clip.wav"),
+            volume: 1.0,
+            looped: false,
+        };
+        engine.send(play.clone()).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        thread::sleep(Duration::from_millis(170));
+        {
+            let guard = controls.lock().unwrap();
+            assert_eq!(guard.passthrough_error_checks, 0);
+            assert!(
+                guard
+                    .created_players
+                    .iter()
+                    .all(|(_, p)| p.snapshot().empty_checks == 0)
+            );
+        }
+
+        engine.send(play).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        let (old_complete, complete, first, last) = {
+            let guard = controls.lock().unwrap();
+            (
+                Arc::clone(&guard.playback_completions[0]),
+                Arc::clone(&guard.playback_completions[1]),
+                guard.created_players[2].1.clone(),
+                guard.created_players[3].1.clone(),
+            )
+        };
+        first.mark_finished();
+        old_complete();
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(
+            events
+                .iter()
+                .all(|ev| !matches!(ev, AudioEvent::PlaybackStopped { .. }))
+        );
+        assert_eq!(
+            first.snapshot().empty_checks,
+            0,
+            "stale completion must not inspect a new player"
+        );
+
+        complete();
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(
+            events
+                .iter()
+                .all(|ev| !matches!(ev, AudioEvent::PlaybackStopped { .. }))
+        );
+        assert_eq!(last.snapshot().empty_checks, 1);
+
+        last.mark_finished();
+        complete();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStopped { .. })
+        });
+    }
+
+    #[test]
+    fn notified_passthrough_errors_wake_worker_and_stop_capture() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        controls.lock().unwrap().notifications_enabled = true;
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        let wake = {
+            let mut guard = controls.lock().unwrap();
+            assert!(guard.passthrough_active);
+            guard.passthrough_async_error = Some("capture invalidated".to_string());
+            guard.passthrough_error_waker.clone().unwrap()
+        };
+        wake();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PassthroughStatusChanged { active: false, error: Some(err), .. }
+                    if err == "capture invalidated"
+            )
+        });
+        let guard = controls.lock().unwrap();
+        assert!(!guard.passthrough_active);
+        assert_eq!(guard.passthrough_error_checks, 1);
     }
 
     #[test]
