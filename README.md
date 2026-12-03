@@ -11,6 +11,7 @@ Desktop soundboard application in Rust (`eframe`/`egui`, `rodio`, `cpal`) with m
 - **Quick Search (`Ctrl+F`)** — Instant filtering across pages, labels, and hotkeys with keyboard navigation (`Up`/`Down`/`Enter`/`Esc`).
 - **Audio routing & mic passthrough** — Simultaneous primary + extra output devices, configurable buffer sizes, live/muted mic passthrough, and automatic recovery on device unplug/replug.
 - **Portability & themes** — `System`, `Dark`, and `Light` themes, JSON export/import, and batch/per-slot relinking for missing audio files.
+- **Bundled fonts** — Compact font subsets are embedded for proportional text, monospace hotkeys, and common symbols and emoji. The Windows release ZIP includes the font license notices.
 
 ## Getting Started
 
@@ -33,6 +34,12 @@ cargo build --release      # Build release binary (target/release/soundboard-kb)
 cargo test                 # Run unit and integration tests
 cargo clippy --all-targets -- -D warnings && cargo fmt --check
 ```
+
+### Release Size and Memory
+
+The v1.0.3 Windows release executable was 9,696,768 bytes. With the font and release-profile changes from issue #11, a standalone Windows release build measured 6,453,760 bytes, a 33.4% reduction. This is a build comparison and does not represent the final v1.0.4 package.
+
+In a visible idle-window comparison with startup update checks disabled, isolated configuration, a 12-second warm-up, and three samples, private working set measured 42,618,880 bytes before and 42,835,968 bytes after. Dedicated GPU memory remained 34,050,048 bytes and shared GPU memory remained 8,196,096 bytes. These measurements showed no idle memory reduction in that test.
 
 ## Project Layout
 
