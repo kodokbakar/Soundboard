@@ -1,8 +1,11 @@
 mod controller;
+mod fonts;
 mod icons;
 mod input;
 mod theme;
 mod views;
+
+pub use fonts::configure_fonts;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;

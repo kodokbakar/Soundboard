@@ -5,10 +5,10 @@ edition = "2024"
 
 [dependencies]
 cpal = "0.18"
-# Omit system_fonts (DirectWrite/fontique thread + vello_cpu), links (webbrowser/ICU), and accesskit (UIA hooks).
+# Use the bundled font subsets without enabling system or epaint default fonts.
+# Omit links (webbrowser/ICU) and accesskit (UIA hooks).
 eframe = { version = "0.37", default-features = false, features = [
     "clipboard",
-    "default_fonts",
     "glow",
 ] }
 egui = "0.37"
@@ -45,6 +45,54 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+panic = "abort"
+opt-level = "z"
 codegen-units = 1
 strip = "symbols"
+
+# Favor throughput in the audio device, mixing, and decoding paths.
+[profile.release.package.cpal]
+opt-level = 3
+
+[profile.release.package.dasp_sample]
+opt-level = 3
+
+[profile.release.package.rodio]
+opt-level = 3
+
+[profile.release.package.symphonia]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-flac]
+opt-level = 3
+
+[profile.release.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-aac]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-pcm]
+opt-level = 3
+
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
+
+[profile.release.package.symphonia-format-isomp4]
+opt-level = 3
+
+[profile.release.package.symphonia-format-ogg]
+opt-level = 3
+
+[profile.release.package.symphonia-format-riff]
+opt-level = 3
+
+[profile.release.package.symphonia-metadata]
+opt-level = 3
+
+[profile.release.package.symphonia-utils-xiph]
+opt-level = 3
