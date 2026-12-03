@@ -43,9 +43,9 @@ cargo clippy --all-targets -- -D warnings && cargo fmt --check
 
 ### Release Size and Memory
 
-The v1.0.3 Windows release executable was 9,696,768 bytes. With the font and release-profile changes from issue #11, a standalone Windows release build measured 6,453,760 bytes, a 33.4% reduction. This is a build comparison and does not represent the final v1.0.4 package.
+The v1.0.3 Windows executable was 9,696,768 bytes. The standalone issue #11 build measured 6,453,760 bytes. After integrating issues #10–#13, the Windows executable reported version `1.0.4.0` and measured 6,478,336 bytes, 33.19% smaller than v1.0.3. The standalone #11 measurement excludes the audio and tray changes.
 
-In a visible idle-window comparison with startup update checks disabled, isolated configuration, a 12-second warm-up, and three samples, private working set measured 42,618,880 bytes before and 42,835,968 bytes after. Dedicated GPU memory remained 34,050,048 bytes and shared GPU memory remained 8,196,096 bytes. These measurements showed no idle memory reduction in that test.
+In a visible idle-window comparison with startup update checks disabled, isolated configuration, a 12-second warm-up, and three consistent samples, private working set measured 42,618,880 bytes for v1.0.3 and 42,758,144 bytes for the integrated v1.0.4 candidate. Dedicated GPU memory remained 34,050,048 bytes and shared GPU memory remained 8,196,096 bytes. These measurements showed no idle memory reduction in that test.
 
 ## Project Layout
 

@@ -32,6 +32,8 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
   - Implemented Issue #1 configurable output keep-alive, fixed `QA-3.1` mic passthrough resilience, and added `.github/workflows/release.yml` for Windows `x86_64` GitHub Releases (Linux and macOS deferred).
 - **v1.0.3 — Performance/Stability Fixes (#2–#9) & Update Checker Popup (`DONE`)**
   - Resolved Issues #2–#9 (Glow hardware acceleration, event-driven UI repaints, cached missing-file state, cached theme styles, audio worker optimizations) and added the background GitHub release update checker with an M3E `Update Available` modal (`src/updater.rs`).
+- **v1.0.4 — Audio, Build, and Windows Tray Improvements (`DONE`)**
+  - Completed Issues #10–#13: idle output stream suspension, compact bundled fonts and release optimization, bounded PCM caching with event-driven playback completion, and optional Windows system tray controls.
 
 ---
 
@@ -126,5 +128,8 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 - [x] implement issue #2-#9
 - [x] implement popup that show if a new version of soundboard is available
 
-## V1.0.4
-- [ ] implement issue #10-#13
+## V1.0.4 (`DONE`)
+- [x] Issue #10: suspend unused output streams, release idle Windows WASAPI streams, and reopen them on demand.
+- [x] Issue #11: bundle licensed font subsets and optimize the Windows release build.
+- [x] Issue #12: cache short decoded PCM clips within fixed memory limits and notify the worker when playback completes.
+- [x] Issue #13: add optional Windows minimize-to-tray and close-to-tray behavior with tray actions.

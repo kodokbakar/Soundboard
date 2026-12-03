@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.4]
+
+Issues #10–#13: audio stream lifecycle and playback caching, release size reduction, and optional Windows system tray behavior (`Cargo.toml` bumped to `1.0.4`, embedding `1.0.4.0` in `soundboard-kb.exe`).
+
+### Added
+- `src/ui/windows_tray.rs`: optional **Minimize to tray** and **Close to tray** settings, with **Show / Hide**, **Silence All**, and **Exit** actions. Hidden global hotkeys and audio playback remain active.
+- `src/audio/backend/pcm_cache.rs`: a bounded LRU cache for short decoded clips, limited to 4 MiB of samples per clip and 24 MiB total, with file metadata invalidation and streaming for larger clips.
+- `src/audio/worker.rs`: event-driven playback completion notifications in place of 50 ms active-player polling.
+
+### Changed
+- `src/audio/backend.rs`: suspend idle output streams and reopen Windows WASAPI streams on demand, preserving keep-alive and active passthrough behavior.
+- `Cargo.toml`: replace the default font bundle with licensed compact subsets and optimize release profiles. The Windows release archive includes font license notices.
+
+### Documentation
+- `README.md` and `ROADMAP.md`: document V1.0.4 audio behavior, bundled fonts, tray settings, and verified build measurements.
+
+### Testing
+- Passed 171 tests, `cargo check --all-targets`, strict Clippy, formatting, build, and locked release build on the integrated V1.0.4 candidate.
+
 ## [1.0.3] - 2026-12-02
 
 Performance & Stability Hardening (Issues #2–#9) and Startup Update Checker Popup (`Cargo.toml` bumped from `1.0.2` to `1.0.3`).
