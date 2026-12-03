@@ -599,6 +599,33 @@ impl SoundboardApp {
             }
         });
 
+        #[cfg(windows)]
+        {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("System Tray")
+                    .size(TYPE_LABEL_SM)
+                    .color(palette.on_surface_variant),
+            );
+            let mut preferences_changed = false;
+            for (enabled, label) in [
+                (&mut self.config.minimize_to_tray, "Minimize to tray"),
+                (&mut self.config.close_to_tray, "Close to tray"),
+            ] {
+                ui.horizontal(|ui| {
+                    preferences_changed |= theme::m3_switch(ui, enabled, palette).changed();
+                    ui.label(
+                        egui::RichText::new(label)
+                            .size(TYPE_BODY_SM)
+                            .color(palette.on_surface),
+                    );
+                });
+            }
+            if preferences_changed {
+                self.persist_config();
+            }
+        }
+
         ui.add_space(8.0);
         ui.label(
             egui::RichText::new("Updates")

@@ -12,7 +12,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let mut app = SoundboardApp::from_loaded_startup(config, config_path, config_warning);
             app.attach_egui_ctx(cc.egui_ctx.clone());
-            Ok(Box::new(app))
+            Ok(app.into_native_app())
         }),
     )
 }

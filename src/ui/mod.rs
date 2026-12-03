@@ -3,6 +3,8 @@ mod icons;
 mod input;
 mod theme;
 mod views;
+#[cfg(windows)]
+mod windows_tray;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -176,6 +178,8 @@ pub struct SoundboardApp {
     window_geometry_dirty: bool,
     last_window_geometry_change: Option<Instant>,
     cached_theme: Option<theme::CachedThemeState>,
+    #[cfg(windows)]
+    tray: windows_tray::Tray,
 }
 
 impl Default for SoundboardApp {
@@ -185,8 +189,24 @@ impl Default for SoundboardApp {
 }
 
 impl SoundboardApp {
+    pub fn into_native_app(self) -> Box<dyn eframe::App> {
+        #[cfg(windows)]
+        {
+            Box::new(windows_tray::NativeApp::new(self))
+        }
+        #[cfg(not(windows))]
+        {
+            Box::new(self)
+        }
+    }
+
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
-        let (inner_rect, outer_rect, maximized, minimized, close_requested) = ui.ctx().input(|i| {
+        self.update_logic(ui.ctx());
+        self.render_contents(ui);
+    }
+
+    fn update_logic(&mut self, ctx: &egui::Context) {
+        let (inner_rect, outer_rect, maximized, minimized, close_requested) = ctx.input(|i| {
             let vp = i.viewport();
             (
                 vp.inner_rect,
@@ -196,17 +216,26 @@ impl SoundboardApp {
                 vp.close_requested(),
             )
         });
-        self.update_window_geometry_from_viewport(inner_rect, outer_rect, maximized, minimized);
+        #[cfg(windows)]
+        let track_geometry = !self.tray.is_hidden();
+        #[cfg(not(windows))]
+        let track_geometry = true;
+        if track_geometry {
+            self.update_window_geometry_from_viewport(inner_rect, outer_rect, maximized, minimized);
+        }
         self.flush_window_geometry_if_needed(close_requested);
+        if self.window_geometry_dirty {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
 
         self.poll_audio_events();
         self.poll_global_hotkeys();
         self.poll_update_check();
+    }
+
+    fn render_contents(&mut self, ui: &mut egui::Ui) {
         if !self.handle_hotkey_capture(ui.ctx()) {
             self.handle_keyboard_shortcuts(ui.ctx());
-        }
-        if self.window_geometry_dirty {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
         let palette =
@@ -228,8 +257,19 @@ impl SoundboardApp {
 }
 
 impl eframe::App for SoundboardApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_logic(ctx);
+        #[cfg(windows)]
+        self.poll_windows_tray(ctx, _frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.render_ui(ui);
+        self.render_contents(ui);
+    }
+
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.tray.filter_close_input(raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

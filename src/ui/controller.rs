@@ -119,6 +119,8 @@ impl SoundboardApp {
             window_geometry_dirty: false,
             last_window_geometry_change: None,
             cached_theme: None,
+            #[cfg(windows)]
+            tray: Default::default(),
         };
         app.sync_hotkeys();
         app
@@ -131,6 +133,8 @@ impl SoundboardApp {
         }
         let wake_ctx = ctx.clone();
         crate::hotkey::install_global_hotkey_waker(std::sync::Arc::new(move || {
+            #[cfg(windows)]
+            super::windows_tray::dispatch_hidden_hotkeys();
             wake_ctx.request_repaint();
         }));
         if self.startup_update_check_pending {

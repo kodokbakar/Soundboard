@@ -91,6 +91,10 @@ pub struct AppConfig {
     pub check_updates_on_startup: bool,
     #[serde(default)]
     pub skipped_update_version: Option<String>,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub close_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -105,6 +109,8 @@ impl Default for AppConfig {
             theme: ThemeMode::System,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            minimize_to_tray: false,
+            close_to_tray: false,
         }
     }
 }
@@ -793,6 +799,8 @@ mod tests {
             theme: ThemeMode::System,
             check_updates_on_startup: true,
             skipped_update_version: None,
+            minimize_to_tray: false,
+            close_to_tray: false,
         };
 
         cfg.normalize();
