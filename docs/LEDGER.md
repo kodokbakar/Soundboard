@@ -41,10 +41,10 @@
 | `issue-9` | Issue #9 — Add `[profile.release]` (LTO, single codegen-unit, strip) and trim unused `rodio` features | `main` (merged `integrate/issues-8-9` from `feat/issue-9-release-profile-rodio`) | `DONE` | Merged `d1c12dc` → `f8df142`; `tester` PASS (144 tests + `9.18 MB` release `.exe`), `reviewer` APPROVE; `[profile.release]` + trimmed `rodio` (`fmt`/`check`/`clippy -D warnings`/`test --locked -j 1`/`build --release --locked`) pass on `main` |
 | `v1.0.3-update-popup` | `v1.0.3` — Implement new-version update notification popup (`GitHub Releases` check + M3E modal) | `main` (merged `feat/v1-0-3-update-popup`) | `DONE` | Merged `2f1f870` → `c063986`; `tester` PASS (153 tests + `9.25 MB` release `.exe` `1.0.3.0`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test --locked -j 1`/`build --release --locked` pass on `main` |
 
-| issue-10 | V1.0.4: pause idle output streams | feat/issue-10-idle-audio / ../soundboard-KB-wt/issue-10 | WIP | Owner: audio planner |
-| issue-11 | V1.0.4: trim embedded fonts and release binary | feat/issue-11-build-size / ../soundboard-KB-wt/issue-11 | WIP | Owner: build planner |
+| issue-10 | V1.0.4: pause idle output streams | feat/issue-10-idle-audio / ../soundboard-KB-wt/issue-10 | WIP | Owner: audio developer |
+| issue-11 | V1.0.4: trim embedded fonts and release binary | feat/issue-11-build-size / ../soundboard-KB-wt/issue-11 | WIP | Owner: build developer |
 | issue-12 | V1.0.4: bounded PCM cache and event-driven playback completion | feat/issue-12-pcm-events (planned) | TODO | Start from the approved issue-10 head |
-| issue-13 | V1.0.4: Windows system tray and working-set trim | feat/issue-13-tray / ../soundboard-KB-wt/issue-13 | WIP | Owner: tray planner |
+| issue-13 | V1.0.4: Windows system tray and working-set trim | feat/issue-13-tray / ../soundboard-KB-wt/issue-13 | WIP | Owner: tray developer |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
