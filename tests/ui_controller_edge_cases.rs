@@ -17,7 +17,13 @@ use soundboard_kb::model::{
     AppConfig, AudioRoutingConfig, InputPassthroughConfig, MAX_PAGE_GRID_DIM, MIN_PAGE_GRID_DIM,
     Page, SoundSlot, WindowGeometry, clamp_volume,
 };
-use soundboard_kb::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp};
+use soundboard_kb::ui::{HotkeyCaptureTarget, PendingConfirmation, SoundboardApp, configure_fonts};
+
+fn app_egui_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+    ctx
+}
 
 struct TempDirGuard {
     path: PathBuf,
@@ -807,7 +813,7 @@ fn key_press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 
 #[test]
 fn headless_quick_search_ctrl_f_only_focus_and_navigation_guard() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let mut app = SoundboardApp::default();
     let p0 = app.add_page(Some("Main"));
     app.assign_audio_file_to_cell(p0, 0, PathBuf::from("airhorn.wav"));
@@ -910,7 +916,7 @@ fn headless_quick_search_ctrl_f_only_focus_and_navigation_guard() {
 
 #[test]
 fn headless_hotkey_capture_records_special_keys_and_escape_cancels() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let mut app = SoundboardApp::default();
     let p0 = app.add_page(Some("Main"));
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
@@ -981,7 +987,7 @@ fn headless_hotkey_capture_records_special_keys_and_escape_cancels() {
 
 #[test]
 fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
     let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
     let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
@@ -1094,7 +1100,7 @@ fn headless_quick_search_ime_commit_global_vs_local_hotkey_and_text_edit_guards(
 
 #[test]
 fn headless_hotkey_capture_ignores_standalone_modifiers_and_modified_escape() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let mut app = SoundboardApp::default();
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
 
@@ -1176,7 +1182,7 @@ fn phase5_routing_controller_and_headless_routing_window() {
     );
 
     // Render headless frame with routing_window_open = true to ensure no egui panics.
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     app.routing_window_open = true;
     run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     assert!(app.routing_window_open);
@@ -1242,7 +1248,7 @@ impl HotkeyBackend for TestHotkeyBackend {
 
 #[test]
 fn headless_numpad_capture_and_local_playback_distinction() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let (audio_backend, controls) = MockBackend::new(vec!["Speakers"]);
     let engine =
         AudioEngine::spawn_with_backend(move || audio_backend, AudioRoutingConfig::default());
@@ -1393,7 +1399,7 @@ fn headless_numpad_capture_and_local_playback_distinction() {
 
 #[test]
 fn headless_numpad_origin_queue_ordering_and_end_of_frame_clear() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let (audio_backend, _controls) = MockBackend::new(vec!["Speakers"]);
     let engine =
         AudioEngine::spawn_with_backend(move || audio_backend, AudioRoutingConfig::default());
@@ -1586,7 +1592,7 @@ fn phase6_export_import_keep_audio_and_missing_files_relocation() {
 
 #[test]
 fn phase6_destructive_confirmations_and_modal_shortcut_blocking() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let (backend, controls) = MockBackend::new(vec!["Speakers"]);
     let engine = AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
     let mut app = SoundboardApp::with_parts(AppConfig::default(), None, None, Some(engine));
@@ -1664,7 +1670,7 @@ fn phase6_destructive_confirmations_and_modal_shortcut_blocking() {
 
 #[test]
 fn phase6_import_errors_cancel_relink_metadata_and_ctrl_f_blocking() {
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let dir = TempDirGuard::new("phase6-edge-extra");
     let live_cfg_path = dir.path.join("live_config.json");
     let corrupt_path = dir.path.join("corrupt.json");
@@ -1805,12 +1811,12 @@ fn phase6_1_set_theme_mode_persists_and_renders_headlessly_including_compact_vie
         let persisted = load_from_path(&cfg_path).expect("persisted theme");
         assert_eq!(persisted.theme, mode);
 
-        let ctx = egui::Context::default();
+        let ctx = app_egui_context();
         run_headless_frame(&ctx, &mut app, vec![], egui::Modifiers::NONE);
     }
 
     // Compact 320x240 viewport with open modals & routing window renders without panicking.
-    let compact_ctx = egui::Context::default();
+    let compact_ctx = app_egui_context();
     app.routing_window_open = true;
     app.open_page_settings(p0);
     app.open_slot_editor(p0, 0);
@@ -1865,7 +1871,7 @@ fn phase6_1_headless_rendering_states_and_viewports_320x240_and_1920x1080() {
     ] {
         app.set_theme_mode(mode);
         for (w, h) in [(320.0, 240.0), (1920.0, 1080.0)] {
-            let ctx = egui::Context::default();
+            let ctx = app_egui_context();
             egui::Popup::open_id(&ctx, egui::Id::unique("config_popover"));
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1908,7 +1914,7 @@ fn phase6_1_round2_headless_popups_and_reactive_4x3_grid_at_1024_1920_320() {
             "theme_mode_popover",
             "config_popover",
         ] {
-            let ctx = egui::Context::default();
+            let ctx = app_egui_context();
             egui::Popup::open_id(&ctx, egui::Id::unique(popup_name));
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1946,7 +1952,7 @@ fn phase6_1_full_card_click_center_plays_and_footer_chips_do_not_overlap() {
     }
     let slot_id = app.config.pages[p0].slots[0].id.clone();
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     // Warm up one frame so egui widget rects are populated.
@@ -2029,7 +2035,7 @@ fn phase6_1_round3_edit_button_center_play_and_inline_pause_stop_controls() {
     app.assign_audio_file_to_cell(p0, 0, sound_path);
     let slot_id = app.config.pages[p0].slots[0].id.clone();
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     let click_at = |app: &mut SoundboardApp, pos: egui::Pos2| {
@@ -2175,7 +2181,7 @@ fn phase6_1_round4_grid_cells_uniform_size_and_strict_row_col_alignment() {
     app.playing_slots.insert(s1_id.clone());
     app.paused_slots.insert(s1_id);
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
     let mut out = ctx.run_ui(
         egui::RawInput {
@@ -2252,7 +2258,7 @@ fn phase6_1_round5_uniform_top_bar_heights_and_stable_unclipped_pad_chips() {
     }
     let s0_id = app.config.pages[p0].slots[0].id.clone();
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     let find_text_and_pill = |shapes: &[egui::epaint::ClippedShape],
@@ -2399,7 +2405,7 @@ fn phase6_1_round6_modal_and_config_popover_pill_button_heights_match() {
     let p0 = app.add_page(Some("Main"));
     app.open_slot_editor(p0, 0);
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     // Warm up two frames so Panel::top and windows settle, then click Config pill to open config_popover.
@@ -2497,7 +2503,7 @@ fn phase6_1_round8_slot_hotkey_recorders_non_typable_and_click_to_record() {
     let p0 = app.add_page(Some("Main"));
     app.open_slot_editor(p0, 0);
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     let run_frame =
@@ -2633,7 +2639,7 @@ fn phase6_1_round8_modals_and_routing_layout_empty_devices_and_compact_viewport(
     app.open_slot_editor(p0, 0);
     app.available_devices.clear();
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     let run_at = |app: &mut SoundboardApp,
@@ -2743,7 +2749,7 @@ fn phase6_1_round9_modal_polish_headers_card_widths_and_gutter() {
     app.open_slot_editor(p0, 0);
     app.capturing_hotkey = Some(soundboard_kb::ui::HotkeyCaptureTarget::SlotGlobal);
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
 
     let run_at = |app: &mut SoundboardApp,
@@ -3114,7 +3120,7 @@ fn phase6_1_round11_modals_keep_fixed_width_across_frames() {
         app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
         app.open_slot_editor(p0, 0);
 
-        let ctx = egui::Context::default();
+        let ctx = app_egui_context();
         let mut widths = Vec::new();
         for _ in 0..20 {
             let mut out = ctx.run_ui(
@@ -3139,7 +3145,7 @@ fn phase6_1_round11_modals_keep_fixed_width_across_frames() {
         app.available_devices = (1..=8).map(|i| format!("Output Device {i}")).collect();
         app.routing_window_open = true;
 
-        let ctx = egui::Context::default();
+        let ctx = app_egui_context();
         let mut widths = Vec::new();
         for _ in 0..20 {
             let mut out = ctx.run_ui(
@@ -3290,7 +3296,7 @@ fn v1_0_1_brand_symbol_renders_in_empty_state_and_not_top_bar() {
                 }
                 let mut app = SoundboardApp::with_parts(cfg, Some(cfg_path), None, None);
 
-                let ctx = egui::Context::default();
+                let ctx = app_egui_context();
                 let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
 
                 // Warm up one frame so Panel::top settles.
@@ -3415,7 +3421,7 @@ fn issue1_keep_alive_controller_persistence_import_and_headless_routing_toggle()
     assert!(state.lock().unwrap().open_output_requests[3].keep_alive);
 
     // 3. Headless render_routing_window renders "Keep Output Awake", toggles it cleanly, and keeps fixed width.
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let desktop = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 720.0));
     app.routing_window_open = true;
 
@@ -3521,7 +3527,7 @@ fn issue1_routing_close_footer_pinned_and_keep_alive_across_viewports() {
         poll_until(&mut app, |a| a.devices_loaded);
         app.routing_window_open = true;
 
-        let ctx = egui::Context::default();
+        let ctx = app_egui_context();
         let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(vw, vh));
         let run_at = |app: &mut SoundboardApp,
                       events: Vec<egui::Event>|
@@ -3612,7 +3618,7 @@ fn issue1_routing_many_devices_close_footer_fits_compact_and_desktop() {
         poll_until(&mut app, |a| a.devices_loaded);
         app.routing_window_open = true;
 
-        let ctx = egui::Context::default();
+        let ctx = app_egui_context();
         let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(vw, vh));
         let run_at = |app: &mut SoundboardApp,
                       events: Vec<egui::Event>|
@@ -3672,7 +3678,7 @@ fn qa3_1_mic_live_muted_top_bar_toggle_and_routing_modal_sync() {
     poll_until(&mut app, |a| a.passthrough_active);
     assert!(!app.config.audio.passthrough.muted);
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
     let run_at =
         |app: &mut SoundboardApp, events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
@@ -3791,7 +3797,7 @@ fn issue_3_idle_ui_schedules_zero_periodic_repaints_even_with_active_hotkeys_pla
     app.assign_audio_file_to_cell(p0, 0, PathBuf::from("horn.wav"));
     let slot_id = app.config.pages[p0].slots[0].id.clone();
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
     let run_idle_frame = |app: &mut SoundboardApp| -> Duration {
         let mut out = ctx.run_ui(
@@ -3862,7 +3868,7 @@ fn issue_3_attach_egui_ctx_wakes_ui_on_audio_event() {
     app.assign_audio_file_to_cell(p0, 0, sound_path);
     let slot_id = app.config.pages[p0].slots[0].id.clone();
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     app.attach_egui_ctx(ctx.clone());
     assert!(
         ctx.has_requested_repaint(),
@@ -4004,7 +4010,7 @@ fn issue_5_grid_uses_cached_missing_state_and_refreshes_on_playback_error() {
     fs::remove_file(&sound_a).unwrap();
 
     // Rendering a frame must NOT stat the filesystem or mutate missing_slot_ids.
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
     let mut out = ctx.run_ui(
         egui::RawInput {
@@ -4076,7 +4082,7 @@ fn issue_6_theme_cache_reuses_style_arc_on_steady_frames_and_invalidates_on_chan
             out.textures_delta.clear();
         };
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let mut app = SoundboardApp::default();
 
     // Dark mode: first frame styles context; steady frame reuses exact Style Arc.
@@ -4118,7 +4124,7 @@ fn issue_6_theme_cache_reuses_style_arc_on_steady_frames_and_invalidates_on_chan
     assert!(Arc::ptr_eq(&sys_light_1, &sys_light_2));
 
     // Reusing the same SoundboardApp on a new egui::Context styles the new context.
-    let ctx2 = egui::Context::default();
+    let ctx2 = app_egui_context();
     run_theme_frame(&ctx2, &mut app, Some(egui::Theme::Light));
     let ctx2_style = ctx2.style_of(egui::Theme::Light);
     assert_eq!(ctx2_style.visuals.panel_fill, light_panel_fill);
@@ -4165,7 +4171,7 @@ fn issue_6_headless_grid_render_with_rich_pad_states_does_not_panic() {
     app.playing_slots.insert(s1_id.clone());
     app.paused_slots.insert(s1_id);
 
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 720.0));
     for _ in 0..2 {
         let mut out = ctx.run_ui(
@@ -4186,7 +4192,7 @@ fn v1_0_3_update_checker_populates_modal_respects_skip_and_handles_offline_err()
     let config_path = dir.path.join("config.json");
     let mut app =
         SoundboardApp::with_parts(AppConfig::default(), Some(config_path.clone()), None, None);
-    let ctx = egui::Context::default();
+    let ctx = app_egui_context();
 
     // 1. Background update check finds a newer version.
     app.start_update_check_with(ctx.clone(), || {
@@ -4304,7 +4310,7 @@ fn v1_0_3_update_available_modal_renders_at_desktop_and_compact_viewports() {
     });
 
     for (w, h) in [(1024.0_f32, 720.0_f32), (320.0_f32, 240.0_f32)] {
-        let ctx = egui::Context::default();
+        let ctx = app_egui_context();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, h));
         let mut out = ctx.run_ui(
             egui::RawInput {

@@ -131,6 +131,7 @@ jobs:
           Copy-Item -LiteralPath "target\release\soundboard-kb.exe" -Destination $stage
           Copy-Item -LiteralPath "README.md" -Destination $stage
           Copy-Item -LiteralPath "CHANGELOG.md" -Destination $stage
+          Copy-Item -LiteralPath "assets/fonts/FONT-LICENSES.txt" -Destination $stage
 
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
           Remove-Item -LiteralPath "dist/stage" -Recurse -Force

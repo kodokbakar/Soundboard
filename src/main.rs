@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use soundboard_kb::config::load_startup_config;
-use soundboard_kb::ui::{SoundboardApp, build_native_options};
+use soundboard_kb::ui::{SoundboardApp, build_native_options, configure_fonts};
 
 fn main() -> eframe::Result {
     let (config, config_path, config_warning) = load_startup_config();
@@ -10,6 +10,7 @@ fn main() -> eframe::Result {
         "Soundboard",
         options,
         Box::new(move |cc| {
+            configure_fonts(&cc.egui_ctx);
             let mut app = SoundboardApp::from_loaded_startup(config, config_path, config_warning);
             app.attach_egui_ctx(cc.egui_ctx.clone());
             Ok(Box::new(app))
