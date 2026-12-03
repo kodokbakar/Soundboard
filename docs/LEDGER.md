@@ -43,7 +43,7 @@
 
 | issue-10 | V1.0.4: pause idle output streams | feat/issue-10-idle-audio / ../soundboard-KB-wt/issue-10 | WIP | Tester PASS (159 tests and all Cargo checks) and reviewer APPROVE on f4266cf. Awaiting release integration via issue-12. ACOME A10 retired the WASAPI output thread on both silent plays. |
 | issue-11 | V1.0.4: trim embedded fonts and release binary | feat/issue-11-build-size / ../soundboard-KB-wt/issue-11 | WIP | Tester PASS (154 tests and release build), reviewer APPROVE on 95fe9fd, README 88a4ee3. Awaiting release integration. Visible idle, updater disabled: EXE 9,696,768 to 6,453,760 B, private WS 42,618,880 to 42,835,968 B, GPU dedicated/shared steady at 34,050,048/8,196,096 B. |
-| issue-12 | V1.0.4: bounded PCM cache and event-driven playback completion | feat/issue-12-pcm-events / ../soundboard-KB-wt/issue-12 | WIP | Owner: tester and reviewer. Candidate 00ffcff based on approved f4266cf. Developer reported 166 tests and all Cargo checks. |
+| issue-12 | V1.0.4: bounded PCM cache and event-driven playback completion | feat/issue-12-pcm-events / ../soundboard-KB-wt/issue-12 | WIP | Tester PASS (166 tests and all Cargo checks), reviewer APPROVE on 00ffcff, README 1c1459e. Awaiting release integration approval. Physical playback probe for this candidate remains unverified. |
 | issue-13 | V1.0.4: Windows system tray and working-set trim | feat/issue-13-tray / ../soundboard-KB-wt/issue-13 | WIP | Tester PASS (157 tests and all Cargo checks), reviewer APPROVE on 7b2a863, README e87c34f. Awaiting release integration. Developer Windows smoke passed hide/restore/exit, simulated TaskbarCreated and isolated config. Debug private WS 40.12 to 0.57 MiB, GPU engine 0% across three idle samples. |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
