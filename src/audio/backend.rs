@@ -2,14 +2,15 @@ use std::fs::File;
 use std::io::BufReader;
 use std::num::NonZero;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::Sample;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use rodio::mixer::{Mixer, MixerSource, mixer};
 use rodio::source::UniformSourceIterator;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+use rodio::{Decoder, Player, Source};
 
 use crate::model::{InputPassthroughConfig, MAX_BUFFER_FRAMES, MIN_BUFFER_FRAMES, clamp_volume};
 
@@ -78,10 +79,215 @@ impl Source for KeepAliveSource {
     }
 }
 
+struct OutputStream {
+    stream: cpal::Stream,
+    mixer: Mixer,
+    active: bool,
+    buffer_duration: Duration,
+    callback_tail_ns: Arc<AtomicU64>,
+}
+
+impl OutputStream {
+    fn build(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        sample_format: cpal::SampleFormat,
+        label: &str,
+    ) -> Result<Self, String> {
+        let channels = NonZero::new(config.channels).ok_or("output reports 0 channels")?;
+        let sample_rate = NonZero::new(config.sample_rate).ok_or("output reports 0 Hz")?;
+        let (mixer, source) = mixer(channels, sample_rate);
+        let callback_tail_ns = Arc::new(AtomicU64::new(0));
+
+        macro_rules! build_stream {
+            ($($format:ident => $sample:ty),+ $(,)?) => {
+                match sample_format {
+                    $(cpal::SampleFormat::$format => Self::build_typed_stream::<$sample>(
+                        device, config, source, label.to_string(), Arc::clone(&callback_tail_ns),
+                    ),)+
+                    _ => return Err(format!("unsupported output sample format {sample_format}")),
+                }
+            };
+        }
+
+        let stream = build_stream!(
+            F32 => f32, F64 => f64,
+            I8 => i8, I16 => i16, I24 => cpal::I24, I32 => i32, I64 => i64,
+            U8 => u8, U16 => u16, U24 => cpal::U24, U32 => u32, U64 => u64,
+        )
+        .map_err(|err| format!("failed to build output stream: {err}"))?;
+
+        let cpal::BufferSize::Fixed(requested_frames) = config.buffer_size else {
+            unreachable!("output streams use a fixed buffer request");
+        };
+        let buffer_frames = stream.buffer_size().unwrap_or(requested_frames);
+        let buffer_duration =
+            Duration::from_secs_f64(f64::from(buffer_frames) / f64::from(config.sample_rate));
+
+        Ok(Self {
+            stream,
+            mixer,
+            active: false,
+            buffer_duration,
+            callback_tail_ns,
+        })
+    }
+
+    fn build_typed_stream<T>(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        mut source: MixerSource,
+        label: String,
+        callback_tail_ns: Arc<AtomicU64>,
+    ) -> Result<cpal::Stream, cpal::Error>
+    where
+        T: cpal::SizedSample + cpal::FromSample<f32>,
+    {
+        let channels = usize::from(config.channels);
+        let sample_rate = f64::from(config.sample_rate);
+        device.build_output_stream(
+            config,
+            move |data: &mut [T], info| {
+                // Store the estimated time to hear the end of this buffer before
+                // pulling samples can make Player::empty report completion.
+                let stamp = info.timestamp();
+                let buffer_time =
+                    Duration::from_secs_f64((data.len() / channels) as f64 / sample_rate);
+                let tail = stamp
+                    .playback
+                    .duration_since(stamp.callback)
+                    .saturating_add(buffer_time);
+                callback_tail_ns.store(
+                    u64::try_from(tail.as_nanos()).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+
+                for sample in data {
+                    *sample = source.next().map(T::from_sample).unwrap_or(T::EQUILIBRIUM);
+                }
+            },
+            move |err| eprintln!("audio output stream error on '{label}': {err}"),
+            None,
+        )
+    }
+
+    fn set_active(&mut self, active: bool) -> Result<(), String> {
+        if self.active != active {
+            let result = if active {
+                self.stream.play()
+            } else {
+                self.stream.pause()
+            };
+            let action = if active { "start" } else { "pause" };
+            result.map_err(|err| format!("failed to {action} output stream: {err}"))?;
+            self.active = active;
+        }
+        Ok(())
+    }
+
+    fn drain_time(&self) -> Duration {
+        // Allow at least two buffers when the platform cannot estimate playback latency.
+        Duration::from_nanos(self.callback_tail_ns.load(Ordering::Relaxed))
+            .max(self.buffer_duration * 2)
+    }
+}
+
+struct OutputSink {
+    device: cpal::Device,
+    config: cpal::StreamConfig,
+    sample_format: cpal::SampleFormat,
+    name: String,
+    stream: Mutex<Option<OutputStream>>,
+}
+
+impl OutputSink {
+    fn build(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        sample_format: cpal::SampleFormat,
+        label: &str,
+        keep_alive: bool,
+    ) -> Result<Self, String> {
+        let mut stream = OutputStream::build(device, config, sample_format, label)?;
+        if keep_alive {
+            stream.mixer.add(KeepAliveSource::new(
+                NonZero::new(config.channels).expect("stream channels were validated"),
+                NonZero::new(config.sample_rate).expect("stream sample rate was validated"),
+            ));
+            stream.set_active(true)?;
+        }
+        Ok(Self {
+            device: device.clone(),
+            config,
+            sample_format,
+            name: label.to_string(),
+            stream: Mutex::new(Some(stream)),
+        })
+    }
+
+    fn set_active(&self, active: bool) -> Result<(), String> {
+        let mut stream = self.stream.lock().unwrap_or_else(|err| err.into_inner());
+        if active && stream.is_none() {
+            let mut opened =
+                OutputStream::build(&self.device, self.config, self.sample_format, &self.name)?;
+            opened.set_active(true)?;
+            *stream = Some(opened);
+            return Ok(());
+        }
+
+        let Some(current) = stream.as_mut() else {
+            return Ok(());
+        };
+        if current.active == active {
+            return Ok(());
+        }
+
+        let result = current.set_active(active);
+        if cfg!(target_os = "windows") && !active {
+            // WASAPI can keep signalling the render event after Stop, even
+            // when no data callbacks run. Retire the drained stream so its
+            // thread exits, then reopen it from the same config on demand.
+            *stream = None;
+        }
+        result
+    }
+
+    fn mixer(&self) -> Mixer {
+        self.stream
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .expect("output stream was activated before connecting a player")
+            .mixer
+            .clone()
+    }
+
+    fn drain_time(&self) -> Duration {
+        self.stream
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .filter(|stream| stream.active)
+            .map_or(Duration::ZERO, OutputStream::drain_time)
+    }
+}
+
+fn default_output_buffer_frames(sample_rate: u32) -> u32 {
+    // Match rodio's previous policy of a power of two nearest to 50 ms.
+    let frames = (sample_rate / 20).max(1);
+    let upper = frames.next_power_of_two();
+    let lower = upper / 2;
+    if frames - lower <= upper - frames {
+        lower
+    } else {
+        upper
+    }
+}
+
 pub struct CpalRodioBackend {
     host: cpal::Host,
-    playback_sinks: Vec<(String, MixerDeviceSink)>,
-    passthrough_extra_sinks: Vec<(String, MixerDeviceSink)>,
+    playback_sinks: Vec<(String, OutputSink)>,
+    passthrough_extra_sinks: Vec<(String, OutputSink)>,
     passthrough_stream: Option<cpal::Stream>,
     passthrough_players: Vec<(Player, Arc<AtomicBool>)>,
     passthrough_muted: Arc<AtomicBool>,
@@ -108,40 +314,26 @@ impl CpalRodioBackend {
         buffer_frames: Option<u32>,
         warnings: &mut Vec<String>,
         label: &str,
-    ) -> Result<MixerDeviceSink, String> {
-        let clamped_frames = buffer_frames.map(|f| f.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES));
-        if let Some(frames) = clamped_frames {
-            match DeviceSinkBuilder::from_device(device.clone()) {
-                Ok(builder) => {
-                    match builder
-                        .with_buffer_size(cpal::BufferSize::Fixed(frames))
-                        .open_stream()
-                    {
-                        Ok(mut sink) => {
-                            sink.log_on_drop(false);
-                            return Ok(sink);
-                        }
-                        Err(err) => {
-                            warnings.push(format!(
-                                "fixed buffer ({frames} frames) failed on '{label}': {err}; using default buffer"
-                            ));
-                        }
-                    }
-                }
-                Err(err) => {
-                    warnings.push(format!(
-                        "fixed buffer ({frames} frames) unavailable on '{label}': {err}; using default buffer"
-                    ));
-                }
+        keep_alive: bool,
+    ) -> Result<OutputSink, String> {
+        let supported = device
+            .default_output_config()
+            .map_err(|err| format!("failed to get output config: {err}"))?;
+        let sample_format = supported.sample_format();
+        let mut config = supported.config();
+        if let Some(frames) = buffer_frames.map(|f| f.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES)) {
+            config.buffer_size = cpal::BufferSize::Fixed(frames);
+            match OutputSink::build(&device, config, sample_format, label, keep_alive) {
+                Ok(sink) => return Ok(sink),
+                Err(err) => warnings.push(format!(
+                    "fixed buffer ({frames} frames) failed on '{label}': {err}; using default buffer"
+                )),
             }
         }
 
-        let mut sink = DeviceSinkBuilder::from_device(device)
-            .map_err(|err| err.to_string())?
-            .open_stream()
-            .map_err(|err| err.to_string())?;
-        sink.log_on_drop(false);
-        Ok(sink)
+        config.buffer_size =
+            cpal::BufferSize::Fixed(default_output_buffer_frames(config.sample_rate));
+        OutputSink::build(&device, config, sample_format, label, keep_alive)
     }
 
     fn stop_passthrough_internal(&mut self) {
@@ -161,7 +353,8 @@ impl CpalRodioBackend {
         name: &str,
         buffer_frames: Option<u32>,
         warnings: &mut Vec<String>,
-    ) -> Result<MixerDeviceSink, String> {
+        keep_alive: bool,
+    ) -> Result<OutputSink, String> {
         let devices = self
             .host
             .output_devices()
@@ -170,7 +363,17 @@ impl CpalRodioBackend {
             .into_iter()
             .find(|d| d.to_string() == name)
             .ok_or_else(|| format!("output device '{name}' was not found"))?;
-        Self::open_device_sink(device, buffer_frames, warnings, name)
+        Self::open_device_sink(device, buffer_frames, warnings, name, keep_alive)
+    }
+
+    fn set_playback_sinks_active(&self, active: bool) -> Result<(), String> {
+        let mut first_error = None;
+        for (name, sink) in &self.playback_sinks {
+            if let Err(err) = sink.set_active(active) {
+                first_error.get_or_insert_with(|| format!("{err} on '{name}'"));
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     fn build_typed_input_stream<T>(
@@ -406,11 +609,16 @@ impl AudioBackend for CpalRodioBackend {
             .map(str::trim)
             .filter(|name| !name.is_empty());
 
-        let mut primary_opened: Option<(String, MixerDeviceSink)> = None;
+        let mut primary_opened: Option<(String, OutputSink)> = None;
         let mut last_error: Option<String> = None;
 
         if let Some(req_name) = requested_primary {
-            match self.open_named_output_device(req_name, request.buffer_frames, &mut warnings) {
+            match self.open_named_output_device(
+                req_name,
+                request.buffer_frames,
+                &mut warnings,
+                request.keep_alive,
+            ) {
                 Ok(sink) => {
                     primary_opened = Some((req_name.to_string(), sink));
                 }
@@ -428,6 +636,7 @@ impl AudioBackend for CpalRodioBackend {
                     request.buffer_frames,
                     &mut warnings,
                     &default_name,
+                    request.keep_alive,
                 ) {
                     Ok(sink) => {
                         primary_opened = Some((default_name, sink));
@@ -453,6 +662,7 @@ impl AudioBackend for CpalRodioBackend {
                     request.buffer_frames,
                     &mut warnings,
                     &device_name,
+                    request.keep_alive,
                 ) {
                     Ok(sink) => {
                         primary_opened = Some((device_name, sink));
@@ -490,21 +700,18 @@ impl AudioBackend for CpalRodioBackend {
             {
                 continue;
             }
-            match self.open_named_output_device(trimmed, request.buffer_frames, &mut warnings) {
+            match self.open_named_output_device(
+                trimmed,
+                request.buffer_frames,
+                &mut warnings,
+                request.keep_alive,
+            ) {
                 Ok(sink) => {
                     self.playback_sinks.push((trimmed.to_string(), sink));
                 }
                 Err(err) => {
                     warnings.push(format!("extra output '{trimmed}' skipped: {err}"));
                 }
-            }
-        }
-
-        if request.keep_alive {
-            for (_, sink) in &self.playback_sinks {
-                let cfg = sink.config();
-                sink.mixer()
-                    .add(KeepAliveSource::new(cfg.channel_count(), cfg.sample_rate()));
             }
         }
 
@@ -522,6 +729,18 @@ impl AudioBackend for CpalRodioBackend {
         }
     }
 
+    fn set_output_streams_active(&mut self, active: bool) -> Result<(), String> {
+        self.set_playback_sinks_active(active)
+    }
+
+    fn output_drain_time(&self) -> Duration {
+        self.playback_sinks
+            .iter()
+            .map(|(_, sink)| sink.drain_time())
+            .max()
+            .unwrap_or_default()
+    }
+
     fn start_playback(
         &self,
         path: &Path,
@@ -532,6 +751,7 @@ impl AudioBackend for CpalRodioBackend {
             return Err("no active audio output device".to_string());
         }
 
+        self.set_playback_sinks_active(true)?;
         let vol = clamp_volume(volume);
         if self.playback_sinks.len() > 1 {
             let decoder = open_audio_decoder(path)?;
@@ -540,7 +760,7 @@ impl AudioBackend for CpalRodioBackend {
             {
                 let mut players = Vec::with_capacity(self.playback_sinks.len());
                 for (_, sink) in &self.playback_sinks {
-                    let player = Player::connect_new(sink.mixer());
+                    let player = Player::connect_new(&sink.mixer());
                     player.set_volume(vol);
                     player.append(SharedPcmSource::new(pcm.clone(), looped));
                     players.push(player);
@@ -561,7 +781,7 @@ impl AudioBackend for CpalRodioBackend {
                 }
             };
 
-            let player = Player::connect_new(sink.mixer());
+            let player = Player::connect_new(&sink.mixer());
             player.set_volume(vol);
             if looped {
                 player.append(decoder.repeat_infinite());
@@ -604,7 +824,12 @@ impl AudioBackend for CpalRodioBackend {
                 if self.playback_sinks.iter().any(|(n, _)| n == trimmed) {
                     target_names.push(trimmed.to_string());
                 } else {
-                    match self.open_named_output_device(trimmed, None, &mut warnings) {
+                    match self
+                        .open_named_output_device(trimmed, None, &mut warnings, false)
+                        .and_then(|sink| {
+                            sink.set_active(true)?;
+                            Ok(sink)
+                        }) {
                         Ok(sink) => {
                             self.passthrough_extra_sinks
                                 .push((trimmed.to_string(), sink));
@@ -719,6 +944,17 @@ impl AudioBackend for CpalRodioBackend {
             .unwrap_or(DEFAULT_PASSTHROUGH_MAX_BUFFERED_FRAMES)
             .max(512);
 
+        if let Err(err) = self.set_playback_sinks_active(true) {
+            self.passthrough_extra_sinks.clear();
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings,
+                error: Some(err),
+            };
+        }
+
         let mut rings = Vec::with_capacity(target_names.len());
         let mut pending_players = Vec::with_capacity(target_names.len());
 
@@ -746,7 +982,7 @@ impl AudioBackend for CpalRodioBackend {
                 Arc::clone(&self.passthrough_muted),
                 Arc::clone(&self.passthrough_gain_bits),
             );
-            let player = Player::connect_new(sink.mixer());
+            let player = Player::connect_new(&sink.mixer());
             player.append(source);
             rings.push(ring);
             pending_players.push((player, stopped));

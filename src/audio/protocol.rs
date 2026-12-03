@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rodio::Player;
 
@@ -166,6 +167,15 @@ pub trait AudioBackend {
         None
     }
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult;
+    /// Start playback outputs, or suspend or release them after the sources have finished.
+    /// Calls are idempotent.
+    fn set_output_streams_active(&mut self, _active: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// Allow buffered samples to reach the hardware before pausing the output.
+    fn output_drain_time(&self) -> Duration {
+        Duration::ZERO
+    }
     fn start_playback(
         &self,
         path: &Path,

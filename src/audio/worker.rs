@@ -9,7 +9,8 @@ use crate::model::{AudioRoutingConfig, InputPassthroughConfig, clamp_volume};
 
 use super::backend::CpalRodioBackend;
 use super::protocol::{
-    AudioBackend, AudioCommand, AudioEvent, AudioPlayer, OutputConfigRequest, effective_volume,
+    AudioBackend, AudioCommand, AudioEvent, AudioPlayer, OutputConfigRequest,
+    PassthroughOpenResult, effective_volume,
 };
 #[cfg(target_os = "windows")]
 use super::windows_notify::DeviceWatcher;
@@ -60,6 +61,8 @@ struct AudioWorkerState<B: AudioBackend> {
     os_notifications_active: bool,
     os_notify_pending: Arc<AtomicBool>,
     slots: HashMap<String, ActiveSlot<B::Player>>,
+    output_streams_active: bool,
+    output_pause_deadline: Option<Instant>,
 }
 
 impl<B: AudioBackend> AudioWorkerState<B> {
@@ -90,11 +93,65 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             os_notifications_active,
             os_notify_pending,
             slots: HashMap::new(),
+            output_streams_active: false,
+            output_pause_deadline: None,
         }
     }
 
     fn needs_polling(&self) -> bool {
         !self.slots.is_empty() || self.passthrough_active
+    }
+
+    fn activate_outputs(&mut self) -> Result<(), String> {
+        // Even a partial start must be reconciled once there is no audio demand.
+        self.output_streams_active = true;
+        self.output_pause_deadline = None;
+        self.backend.set_output_streams_active(true)
+    }
+
+    fn pause_idle_outputs(&mut self, event_tx: &EventNotifier) {
+        if !self.output_streams_active
+            || self.last_output_request.keep_alive
+            || !self.slots.is_empty()
+            || self.passthrough_active
+        {
+            return;
+        }
+        let now = Instant::now();
+        let deadline = self
+            .output_pause_deadline
+            .get_or_insert_with(|| now + self.backend.output_drain_time());
+        if now < *deadline {
+            return;
+        }
+
+        // A platform that cannot pause may keep its stream running. Do not keep
+        // waking an idle worker to retry indefinitely.
+        self.output_pause_deadline = None;
+        self.output_streams_active = false;
+        if let Err(message) = self.backend.set_output_streams_active(false) {
+            let _ = event_tx.send(AudioEvent::PlaybackError {
+                slot_id: None,
+                message,
+            });
+        }
+    }
+
+    fn receive_timeout(&self) -> Option<Duration> {
+        let poll_interval = if self.needs_polling() {
+            Some(WORKER_POLL_INTERVAL)
+        } else if !self.os_notifications_active {
+            Some(DEVICE_POLL_INTERVAL.saturating_sub(self.last_device_poll.elapsed()))
+        } else {
+            None
+        };
+        poll_interval
+            .into_iter()
+            .chain(
+                self.output_pause_deadline
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            )
+            .min()
     }
 
     fn initialize(&mut self, initial_audio: AudioRoutingConfig, event_tx: &EventNotifier) {
@@ -107,9 +164,8 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             },
             event_tx,
         );
-        if initial_audio.passthrough.enabled {
-            self.configure_passthrough(initial_audio.passthrough, event_tx);
-        } else {
+        // configure_outputs already configures passthrough when enabled.
+        if !initial_audio.passthrough.enabled {
             self.backend.update_passthrough_controls(
                 initial_audio.passthrough.muted,
                 initial_audio.passthrough.volume,
@@ -134,6 +190,8 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         let result = self.backend.open_outputs(&request);
         self.active_device = result.primary_active.clone();
         self.active_devices = result.active_devices.clone();
+        self.output_streams_active = request.keep_alive && !self.active_devices.is_empty();
+        self.output_pause_deadline = None;
 
         let fallback_reason = if result.warnings.is_empty() {
             None
@@ -164,7 +222,24 @@ impl<B: AudioBackend> AudioWorkerState<B> {
 
     fn configure_passthrough(&mut self, config: InputPassthroughConfig, event_tx: &EventNotifier) {
         self.last_passthrough_config = config.clone();
-        let result = self.backend.configure_passthrough(&config);
+        let result = if config.enabled
+            && let Err(message) = self.activate_outputs()
+        {
+            if self.passthrough_active {
+                let mut disabled = config;
+                disabled.enabled = false;
+                let _ = self.backend.configure_passthrough(&disabled);
+            }
+            PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings: Vec::new(),
+                error: Some(message),
+            }
+        } else {
+            self.backend.configure_passthrough(&config)
+        };
         self.passthrough_active = result.active;
         self.active_passthrough_input = result.active_input_device.clone();
         self.active_passthrough_outputs = result.active_output_devices.clone();
@@ -426,7 +501,10 @@ impl<B: AudioBackend> AudioWorkerState<B> {
 
                 let slot_volume = clamp_volume(volume);
                 let eff = effective_volume(self.master_volume, slot_volume);
-                match self.backend.start_playback(&path, eff, looped) {
+                match self
+                    .activate_outputs()
+                    .and_then(|()| self.backend.start_playback(&path, eff, looped))
+                {
                     Ok(players) => {
                         self.slots.insert(
                             slot_id.clone(),
@@ -618,31 +696,25 @@ fn run_worker<B: AudioBackend>(
     );
     state.initialize(initial_audio, &event_tx);
 
+    state.pause_idle_outputs(&event_tx);
+
     loop {
-        if !state.needs_polling() && state.os_notifications_active {
-            match cmd_rx.recv() {
-                Ok(cmd) => {
-                    if !state.handle_command(cmd, &event_tx) {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        } else {
-            let timeout = if state.needs_polling() {
-                WORKER_POLL_INTERVAL
-            } else {
-                DEVICE_POLL_INTERVAL
-            };
+        let next_command = if let Some(timeout) = state.receive_timeout() {
             match cmd_rx.recv_timeout(timeout) {
-                Ok(cmd) => {
-                    if !state.handle_command(cmd, &event_tx) {
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+                Ok(cmd) => Some(cmd),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+        } else {
+            match cmd_rx.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => break,
+            }
+        };
+        if let Some(cmd) = next_command
+            && !state.handle_command(cmd, &event_tx)
+        {
+            break;
         }
 
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -652,6 +724,7 @@ fn run_worker<B: AudioBackend>(
         }
 
         state.poll_periodic(&event_tx);
+        state.pause_idle_outputs(&event_tx);
     }
 }
 
