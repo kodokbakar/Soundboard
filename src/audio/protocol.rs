@@ -190,6 +190,22 @@ pub trait AudioBackend {
         volume: f32,
         looped: bool,
     ) -> Result<Vec<Self::Player>, String>;
+    /// Returns whether the backend will notify the worker after a player source ends.
+    /// Legacy backends can keep using the original polling contract.
+    fn start_playback_with_completion(
+        &self,
+        path: &Path,
+        volume: f32,
+        looped: bool,
+        _on_completion: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(Vec<Self::Player>, bool), String> {
+        self.start_playback(path, volume, looped)
+            .map(|players| (players, false))
+    }
+    /// Returns whether asynchronous capture errors wake the audio worker.
+    fn set_passthrough_error_waker(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+        false
+    }
     fn configure_passthrough(&mut self, config: &InputPassthroughConfig) -> PassthroughOpenResult;
     fn update_passthrough_controls(&mut self, muted: bool, volume: f32);
     fn take_passthrough_async_error(&mut self) -> Option<String> {

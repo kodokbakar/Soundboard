@@ -14,7 +14,7 @@ use super::protocol::{
 #[cfg(target_os = "windows")]
 use super::windows_notify::DeviceWatcher;
 
-const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const LEGACY_AUDIO_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 type WakeCallbackSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
@@ -42,11 +42,14 @@ impl EventNotifier {
 pub(super) enum WorkerMessage {
     Command(AudioCommand),
     OutputStreamError,
+    PlaybackSourceFinished { slot_id: Arc<str>, generation: u64 },
+    PassthroughError,
 }
 
 struct ActiveSlot<P: AudioPlayer> {
     players: Vec<P>,
     volume: f32,
+    completion_generation: Option<u64>,
 }
 
 struct AudioWorkerState<B: AudioBackend> {
@@ -67,6 +70,9 @@ struct AudioWorkerState<B: AudioBackend> {
     slots: HashMap<String, ActiveSlot<B::Player>>,
     output_streams_active: bool,
     output_pause_deadline: Option<Instant>,
+    worker_tx: Sender<WorkerMessage>,
+    next_playback_generation: u64,
+    passthrough_error_notifies: bool,
 }
 
 impl<B: AudioBackend> AudioWorkerState<B> {
@@ -75,6 +81,8 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         initial_audio: &AudioRoutingConfig,
         os_notifications_active: bool,
         os_notify_pending: Arc<AtomicBool>,
+        worker_tx: Sender<WorkerMessage>,
+        passthrough_error_notifies: bool,
     ) -> Self {
         Self {
             backend,
@@ -99,11 +107,18 @@ impl<B: AudioBackend> AudioWorkerState<B> {
             slots: HashMap::new(),
             output_streams_active: false,
             output_pause_deadline: None,
+            worker_tx,
+            next_playback_generation: 0,
+            passthrough_error_notifies,
         }
     }
 
-    fn needs_polling(&self) -> bool {
-        !self.slots.is_empty() || self.passthrough_active
+    fn needs_legacy_audio_poll(&self) -> bool {
+        (self.passthrough_active && !self.passthrough_error_notifies)
+            || self
+                .slots
+                .values()
+                .any(|slot| slot.completion_generation.is_none())
     }
 
     fn mark_outputs_used(&mut self) {
@@ -145,15 +160,14 @@ impl<B: AudioBackend> AudioWorkerState<B> {
     }
 
     fn receive_timeout(&self) -> Option<Duration> {
-        let poll_interval = if self.needs_polling() {
-            Some(WORKER_POLL_INTERVAL)
-        } else if !self.os_notifications_active {
-            Some(DEVICE_POLL_INTERVAL.saturating_sub(self.last_device_poll.elapsed()))
-        } else {
-            None
-        };
-        poll_interval
+        let legacy_poll = self
+            .needs_legacy_audio_poll()
+            .then_some(LEGACY_AUDIO_POLL_INTERVAL);
+        let device_poll = (!self.os_notifications_active)
+            .then(|| DEVICE_POLL_INTERVAL.saturating_sub(self.last_device_poll.elapsed()));
+        legacy_poll
             .into_iter()
+            .chain(device_poll)
             .chain(
                 self.output_pause_deadline
                     .map(|deadline| deadline.saturating_duration_since(Instant::now())),
@@ -494,19 +508,38 @@ impl<B: AudioBackend> AudioWorkerState<B> {
 
                 let slot_volume = clamp_volume(volume);
                 let eff = effective_volume(self.master_volume, slot_volume);
-                match self
-                    .activate_outputs()
-                    .and_then(|()| self.backend.start_playback(&path, eff, looped))
-                {
-                    Ok(players) => {
-                        self.slots.insert(
-                            slot_id.clone(),
-                            ActiveSlot {
-                                players,
-                                volume: slot_volume,
-                            },
-                        );
-                        let _ = event_tx.send(AudioEvent::PlaybackStarted { slot_id, looped });
+                let generation = self.next_playback_generation;
+                self.next_playback_generation = generation.wrapping_add(1);
+                let completion_tx = self.worker_tx.clone();
+                let completion_slot_id: Arc<str> = Arc::from(slot_id.as_str());
+                let completion = Arc::new(move || {
+                    let _ = completion_tx.send(WorkerMessage::PlaybackSourceFinished {
+                        slot_id: Arc::clone(&completion_slot_id),
+                        generation,
+                    });
+                });
+                match self.activate_outputs().and_then(|()| {
+                    self.backend
+                        .start_playback_with_completion(&path, eff, looped, completion)
+                }) {
+                    Ok((players, notifies)) => {
+                        if players.is_empty() {
+                            let _ = event_tx.send(AudioEvent::PlaybackStarted {
+                                slot_id: slot_id.clone(),
+                                looped,
+                            });
+                            let _ = event_tx.send(AudioEvent::PlaybackStopped { slot_id });
+                        } else {
+                            self.slots.insert(
+                                slot_id.clone(),
+                                ActiveSlot {
+                                    players,
+                                    volume: slot_volume,
+                                    completion_generation: notifies.then_some(generation),
+                                },
+                            );
+                            let _ = event_tx.send(AudioEvent::PlaybackStarted { slot_id, looped });
+                        }
                     }
                     Err(message) => {
                         let _ = event_tx.send(AudioEvent::PlaybackError {
@@ -620,6 +653,25 @@ impl<B: AudioBackend> AudioWorkerState<B> {
                 self.handle_output_stream_errors(event_tx);
                 true
             }
+            WorkerMessage::PlaybackSourceFinished {
+                slot_id,
+                generation,
+            } => {
+                if self.slots.get(slot_id.as_ref()).is_some_and(|slot| {
+                    slot.completion_generation == Some(generation)
+                        && slot.players.iter().all(|player| player.empty())
+                }) {
+                    self.slots.remove(slot_id.as_ref());
+                    let _ = event_tx.send(AudioEvent::PlaybackStopped {
+                        slot_id: slot_id.to_string(),
+                    });
+                }
+                true
+            }
+            WorkerMessage::PassthroughError => {
+                self.handle_passthrough_error(event_tx);
+                true
+            }
         }
     }
 
@@ -657,28 +709,28 @@ impl<B: AudioBackend> AudioWorkerState<B> {
         });
     }
 
-    fn poll_periodic(&mut self, event_tx: &EventNotifier) {
-        let finished: Vec<String> = self
-            .slots
-            .iter()
-            .filter_map(|(slot_id, slot)| {
-                if slot.players.iter().all(|p| p.empty()) {
-                    Some(slot_id.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        for slot_id in finished {
-            self.slots.remove(&slot_id);
-            let _ = event_tx.send(AudioEvent::PlaybackStopped { slot_id });
-        }
-
+    fn handle_passthrough_error(&mut self, event_tx: &EventNotifier) {
         if self.passthrough_active
             && let Some(err) = self.backend.take_passthrough_async_error()
         {
             self.stop_failed_passthrough(err, event_tx);
+        }
+    }
+
+    fn poll_fallbacks(&mut self, event_tx: &EventNotifier) {
+        self.slots.retain(|slot_id, slot| {
+            if slot.completion_generation.is_none() && slot.players.iter().all(|p| p.empty()) {
+                let _ = event_tx.send(AudioEvent::PlaybackStopped {
+                    slot_id: slot_id.clone(),
+                });
+                false
+            } else {
+                true
+            }
+        });
+
+        if !self.passthrough_error_notifies {
+            self.handle_passthrough_error(event_tx);
         }
 
         if !self.os_notifications_active && self.last_device_poll.elapsed() >= DEVICE_POLL_INTERVAL
@@ -713,14 +765,21 @@ fn run_worker<B: AudioBackend>(
     };
 
     let mut backend = backend_factory();
+    let output_error_tx = worker_tx.clone();
     backend.set_output_error_waker(Arc::new(move || {
-        let _ = worker_tx.send(WorkerMessage::OutputStreamError);
+        let _ = output_error_tx.send(WorkerMessage::OutputStreamError);
+    }));
+    let passthrough_error_tx = worker_tx.clone();
+    let passthrough_error_notifies = backend.set_passthrough_error_waker(Arc::new(move || {
+        let _ = passthrough_error_tx.send(WorkerMessage::PassthroughError);
     }));
     let mut state = AudioWorkerState::new(
         backend,
         &initial_audio,
         os_notifications_active,
         os_notify_pending,
+        worker_tx,
+        passthrough_error_notifies,
     );
     state.initialize(initial_audio, &event_tx);
 
@@ -751,7 +810,7 @@ fn run_worker<B: AudioBackend>(
             }
         }
 
-        state.poll_periodic(&event_tx);
+        state.poll_fallbacks(&event_tx);
         state.pause_idle_outputs(&event_tx);
     }
 }

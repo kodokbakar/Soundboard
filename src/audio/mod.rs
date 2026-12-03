@@ -32,6 +32,7 @@ mod tests {
         paused: bool,
         stopped: bool,
         empty: bool,
+        empty_checks: usize,
         looped: bool,
         path: PathBuf,
     }
@@ -49,6 +50,7 @@ mod tests {
                     paused: false,
                     stopped: false,
                     empty: false,
+                    empty_checks: 0,
                     looped,
                     path,
                 })),
@@ -88,7 +90,9 @@ mod tests {
         }
 
         fn empty(&self) -> bool {
-            self.state.lock().unwrap().empty
+            let mut guard = self.state.lock().unwrap();
+            guard.empty_checks += 1;
+            guard.empty
         }
     }
 
@@ -110,6 +114,10 @@ mod tests {
         fail_output_start: bool,
         output_errors: Vec<(String, String)>,
         output_error_waker: Option<Arc<dyn Fn() + Send + Sync>>,
+        notifications_enabled: bool,
+        playback_completions: Vec<Arc<dyn Fn() + Send + Sync>>,
+        passthrough_error_waker: Option<Arc<dyn Fn() + Send + Sync>>,
+        passthrough_error_checks: usize,
         created_players: Vec<(PathBuf, FakePlayer)>,
         passthrough_active: bool,
         passthrough_uses_playback: bool,
@@ -316,6 +324,29 @@ mod tests {
             Ok(players)
         }
 
+        fn start_playback_with_completion(
+            &self,
+            path: &Path,
+            volume: f32,
+            looped: bool,
+            completion: Arc<dyn Fn() + Send + Sync>,
+        ) -> Result<(Vec<Self::Player>, bool), String> {
+            let players = self.start_playback(path, volume, looped)?;
+            let mut guard = self.controls.lock().unwrap();
+            if guard.notifications_enabled {
+                guard.playback_completions.push(completion);
+            }
+            Ok((players, guard.notifications_enabled))
+        }
+
+        fn set_passthrough_error_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) -> bool {
+            let mut guard = self.controls.lock().unwrap();
+            if guard.notifications_enabled {
+                guard.passthrough_error_waker = Some(wake);
+            }
+            guard.notifications_enabled
+        }
+
         fn configure_passthrough(
             &mut self,
             config: &InputPassthroughConfig,
@@ -382,7 +413,9 @@ mod tests {
         }
 
         fn take_passthrough_async_error(&mut self) -> Option<String> {
-            self.controls.lock().unwrap().passthrough_async_error.take()
+            let mut guard = self.controls.lock().unwrap();
+            guard.passthrough_error_checks += 1;
+            guard.passthrough_async_error.take()
         }
     }
 
@@ -764,6 +797,131 @@ mod tests {
             matches!(ev, AudioEvent::PlaybackStarted { .. })
         });
         assert!(controls.lock().unwrap().output_active);
+    }
+
+    #[test]
+    fn notified_playback_waits_for_all_outputs_and_ignores_older_playback() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Headphones"]);
+        controls.lock().unwrap().notifications_enabled = true;
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                extra_output_devices: vec!["Headphones".to_string()],
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        let play = AudioCommand::Play {
+            slot_id: "slot".to_string(),
+            path: PathBuf::from("clip.wav"),
+            volume: 1.0,
+            looped: false,
+        };
+        engine.send(play.clone()).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        thread::sleep(Duration::from_millis(170));
+        {
+            let guard = controls.lock().unwrap();
+            assert_eq!(guard.passthrough_error_checks, 0);
+            assert!(
+                guard
+                    .created_players
+                    .iter()
+                    .all(|(_, p)| p.snapshot().empty_checks == 0)
+            );
+        }
+
+        engine.send(play).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        let (old_complete, complete, first, last) = {
+            let guard = controls.lock().unwrap();
+            (
+                Arc::clone(&guard.playback_completions[0]),
+                Arc::clone(&guard.playback_completions[1]),
+                guard.created_players[2].1.clone(),
+                guard.created_players[3].1.clone(),
+            )
+        };
+        first.mark_finished();
+        old_complete();
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(
+            events
+                .iter()
+                .all(|ev| !matches!(ev, AudioEvent::PlaybackStopped { .. }))
+        );
+        assert_eq!(
+            first.snapshot().empty_checks,
+            0,
+            "stale completion must not inspect a new player"
+        );
+
+        complete();
+        engine.send(AudioCommand::RefreshDevices).unwrap();
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        assert!(
+            events
+                .iter()
+                .all(|ev| !matches!(ev, AudioEvent::PlaybackStopped { .. }))
+        );
+        assert_eq!(last.snapshot().empty_checks, 1);
+
+        last.mark_finished();
+        complete();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStopped { .. })
+        });
+    }
+
+    #[test]
+    fn notified_passthrough_errors_wake_worker_and_stop_capture() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        controls.lock().unwrap().notifications_enabled = true;
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+        let wake = {
+            let mut guard = controls.lock().unwrap();
+            assert!(guard.passthrough_active);
+            guard.passthrough_async_error = Some("capture invalidated".to_string());
+            guard.passthrough_error_waker.clone().unwrap()
+        };
+        wake();
+        recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PassthroughStatusChanged { active: false, error: Some(err), .. }
+                    if err == "capture invalidated"
+            )
+        });
+        let guard = controls.lock().unwrap();
+        assert!(!guard.passthrough_active);
+        assert_eq!(guard.passthrough_error_checks, 1);
     }
 
     #[test]

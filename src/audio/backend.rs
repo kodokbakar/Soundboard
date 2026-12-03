@@ -17,6 +17,10 @@ use crate::model::{InputPassthroughConfig, MAX_BUFFER_FRAMES, MIN_BUFFER_FRAMES,
 use super::passthrough::{PassthroughSource, SpscAudioRing};
 use super::protocol::{AudioBackend, OutputConfigRequest, OutputOpenResult, PassthroughOpenResult};
 
+mod pcm_cache;
+
+use pcm_cache::PcmCache;
+
 const DEFAULT_PASSTHROUGH_RING_FRAMES: usize = 4096;
 const DEFAULT_PASSTHROUGH_MAX_BUFFERED_FRAMES: usize = 2048;
 const KEEP_ALIVE_AMPLITUDE: f32 = 0.0005;
@@ -79,7 +83,12 @@ impl Source for KeepAliveSource {
     }
 }
 
-type OutputErrorWaker = Arc<dyn Fn() + Send + Sync>;
+type AudioWaker = Arc<dyn Fn() + Send + Sync>;
+
+struct PassthroughInput {
+    stream: cpal::Stream,
+    error: Arc<Mutex<Option<String>>>,
+}
 
 struct OutputStream {
     stream: cpal::Stream,
@@ -96,7 +105,7 @@ impl OutputStream {
         config: cpal::StreamConfig,
         sample_format: cpal::SampleFormat,
         label: &str,
-        error_waker: Option<&OutputErrorWaker>,
+        error_waker: Option<&AudioWaker>,
     ) -> Result<Self, String> {
         let channels = NonZero::new(config.channels).ok_or("output reports 0 channels")?;
         let sample_rate = NonZero::new(config.sample_rate).ok_or("output reports 0 Hz")?;
@@ -226,7 +235,7 @@ struct OutputSink {
     sample_format: cpal::SampleFormat,
     name: String,
     keep_alive: bool,
-    error_waker: Option<OutputErrorWaker>,
+    error_waker: Option<AudioWaker>,
     stream: Mutex<Option<OutputStream>>,
 }
 
@@ -237,7 +246,7 @@ impl OutputSink {
         sample_format: cpal::SampleFormat,
         label: &str,
         keep_alive: bool,
-        error_waker: Option<&OutputErrorWaker>,
+        error_waker: Option<&AudioWaker>,
     ) -> Result<Self, String> {
         let mut sink = Self {
             device: device.clone(),
@@ -347,21 +356,23 @@ fn default_output_buffer_frames(sample_rate: u32) -> u32 {
 
 pub struct CpalRodioBackend {
     host: cpal::Host,
+    pcm_cache: Mutex<PcmCache>,
     playback_sinks: Vec<(String, OutputSink)>,
     passthrough_extra_sinks: Vec<(String, OutputSink)>,
     passthrough_output_names: Vec<String>,
-    output_error_waker: Option<OutputErrorWaker>,
-    passthrough_stream: Option<cpal::Stream>,
+    output_error_waker: Option<AudioWaker>,
+    passthrough_stream: Option<PassthroughInput>,
     passthrough_players: Vec<(Player, Arc<AtomicBool>)>,
     passthrough_muted: Arc<AtomicBool>,
     passthrough_gain_bits: Arc<AtomicU32>,
-    passthrough_async_error: Arc<Mutex<Option<String>>>,
+    passthrough_error_waker: Option<AudioWaker>,
 }
 
 impl CpalRodioBackend {
     pub fn new() -> Self {
         Self {
             host: cpal::default_host(),
+            pcm_cache: Mutex::new(PcmCache::default()),
             playback_sinks: Vec::new(),
             passthrough_extra_sinks: Vec::new(),
             passthrough_output_names: Vec::new(),
@@ -370,8 +381,51 @@ impl CpalRodioBackend {
             passthrough_players: Vec::new(),
             passthrough_muted: Arc::new(AtomicBool::new(false)),
             passthrough_gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-            passthrough_async_error: Arc::new(Mutex::new(None)),
+            passthrough_error_waker: None,
         }
+    }
+
+    fn start_playback_inner(
+        &self,
+        path: &Path,
+        volume: f32,
+        looped: bool,
+        completion: Option<&AudioWaker>,
+    ) -> Result<Vec<Player>, String> {
+        if self.playback_sinks.is_empty() {
+            return Err("no active audio output device".to_string());
+        }
+
+        self.set_playback_sinks_active(true)?;
+        let vol = clamp_volume(volume);
+        let pcm = self
+            .pcm_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get_or_decode(path, |path, max_samples| {
+                let decoder = open_audio_decoder(path)?;
+                Ok(try_decode_shared_pcm(decoder, max_samples))
+            })?;
+
+        let mut players: Vec<Player> = Vec::with_capacity(self.playback_sinks.len());
+        for (_, sink) in &self.playback_sinks {
+            let player = Player::connect_new(&sink.mixer());
+            player.set_volume(vol);
+            if let Some(data) = &pcm {
+                append_playback_source(
+                    &player,
+                    SharedPcmSource::new(data.clone(), looped),
+                    completion,
+                );
+            } else if let Err(err) = append_streaming(&player, path, looped, completion) {
+                for player in players {
+                    player.stop();
+                }
+                return Err(err);
+            }
+            players.push(player);
+        }
+        Ok(players)
     }
 
     fn open_device_sink(
@@ -419,9 +473,6 @@ impl CpalRodioBackend {
         self.passthrough_stream = None;
         self.passthrough_extra_sinks.clear();
         self.passthrough_output_names.clear();
-        if let Ok(mut guard) = self.passthrough_async_error.lock() {
-            *guard = None;
-        }
     }
 
     fn open_named_output_device(
@@ -461,6 +512,7 @@ impl CpalRodioBackend {
         channels: usize,
         rings: Vec<Arc<SpscAudioRing>>,
         async_error: Arc<Mutex<Option<String>>>,
+        error_waker: Option<AudioWaker>,
     ) -> Result<cpal::Stream, String>
     where
         T: cpal::SizedSample + Sample,
@@ -483,8 +535,13 @@ impl CpalRodioBackend {
                 move |err| {
                     if let Some(message) = classify_input_stream_error(&err)
                         && let Ok(mut guard) = async_error.lock()
+                        && guard.is_none()
                     {
                         *guard = Some(message);
+                        drop(guard);
+                        if let Some(wake) = &error_waker {
+                            wake();
+                        }
                     }
                 },
                 None,
@@ -505,7 +562,8 @@ pub(crate) fn classify_input_stream_error(err: &cpal::Error) -> Option<String> {
     (!is_nonfatal_stream_error(err)).then(|| format!("input passthrough stream error: {err}"))
 }
 
-pub(crate) const MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES: usize = 8 * 1024 * 1024;
+// 4 MiB per decoded clip. Larger clips use a bounded streaming decoder.
+const MAX_CACHED_CLIP_SAMPLES: usize = 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct SharedPcmData {
@@ -623,15 +681,17 @@ pub(crate) fn try_decode_shared_pcm<S: Source>(
     })
 }
 
-pub(crate) fn open_audio_decoder(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
-    if !path.exists() {
-        return Err(format!("audio file '{}' does not exist", path.display()));
-    }
-    if !path.is_file() {
+fn open_audio_file(path: &Path) -> Result<(File, u64), String> {
+    let meta = std::fs::metadata(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            format!("audio file '{}' does not exist", path.display())
+        } else {
+            format!("failed to inspect audio file '{}': {err}", path.display())
+        }
+    })?;
+    if !meta.is_file() {
         return Err(format!("audio path '{}' is not a file", path.display()));
     }
-    let meta = std::fs::metadata(path)
-        .map_err(|err| format!("failed to inspect audio file '{}': {err}", path.display()))?;
     if meta.len() == 0 {
         return Err(format!(
             "audio file '{}' is empty (0 bytes)",
@@ -640,8 +700,109 @@ pub(crate) fn open_audio_decoder(path: &Path) -> Result<Decoder<BufReader<File>>
     }
     let file = File::open(path)
         .map_err(|err| format!("failed to open audio file '{}': {err}", path.display()))?;
-    Decoder::try_from(file)
+    let len = file
+        .metadata()
+        .map_err(|err| format!("failed to inspect audio file '{}': {err}", path.display()))?
+        .len();
+    Ok((file, len))
+}
+
+fn audio_decoder_builder(
+    path: &Path,
+) -> Result<rodio::decoder::DecoderBuilder<BufReader<File>>, String> {
+    let (file, len) = open_audio_file(path)?;
+    Ok(Decoder::builder()
+        .with_data(BufReader::new(file))
+        .with_byte_len(len)
+        .with_seekable(true))
+}
+
+pub(crate) fn open_audio_decoder(path: &Path) -> Result<Decoder<BufReader<File>>, String> {
+    audio_decoder_builder(path)?
+        .build()
         .map_err(|err| format!("failed to decode audio file '{}': {err}", path.display()))
+}
+
+struct NotifyOnDrop<S> {
+    source: S,
+    on_completion: AudioWaker,
+}
+
+impl<S> Drop for NotifyOnDrop<S> {
+    fn drop(&mut self) {
+        // When Rodio advances its queue normally, its outer Done adapter has
+        // already decremented the Player's source count before this drop.
+        (self.on_completion)();
+    }
+}
+
+impl<S: Source> Iterator for NotifyOnDrop<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.source.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.source.size_hint()
+    }
+}
+
+impl<S: Source> Source for NotifyOnDrop<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.source.current_span_len()
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        self.source.channels()
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        self.source.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.source.try_seek(pos)
+    }
+}
+
+fn append_playback_source(
+    player: &Player,
+    source: impl Source + Send + 'static,
+    completion: Option<&AudioWaker>,
+) {
+    if let Some(wake) = completion {
+        player.append(NotifyOnDrop {
+            source,
+            on_completion: Arc::clone(wake),
+        });
+    } else {
+        player.append(source);
+    }
+}
+
+fn append_streaming(
+    player: &Player,
+    path: &Path,
+    looped: bool,
+    completion: Option<&AudioWaker>,
+) -> Result<(), String> {
+    let builder = audio_decoder_builder(path)?;
+    let decode_error = |err| format!("failed to decode audio file '{}': {err}", path.display());
+    if looped {
+        append_playback_source(
+            player,
+            builder.build_looped().map_err(decode_error)?,
+            completion,
+        );
+    } else {
+        append_playback_source(player, builder.build().map_err(decode_error)?, completion);
+    }
+    Ok(())
 }
 
 impl Default for CpalRodioBackend {
@@ -809,7 +970,7 @@ impl AudioBackend for CpalRodioBackend {
         }
     }
 
-    fn set_output_error_waker(&mut self, wake: OutputErrorWaker) {
+    fn set_output_error_waker(&mut self, wake: AudioWaker) {
         self.output_error_waker = Some(wake);
     }
 
@@ -840,50 +1001,23 @@ impl AudioBackend for CpalRodioBackend {
         volume: f32,
         looped: bool,
     ) -> Result<Vec<Self::Player>, String> {
-        if self.playback_sinks.is_empty() {
-            return Err("no active audio output device".to_string());
-        }
+        self.start_playback_inner(path, volume, looped, None)
+    }
 
-        self.set_playback_sinks_active(true)?;
-        let vol = clamp_volume(volume);
-        if self.playback_sinks.len() > 1 {
-            let decoder = open_audio_decoder(path)?;
-            if let SharedDecodeOutcome::Decoded(pcm) =
-                try_decode_shared_pcm(decoder, MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES)
-            {
-                let mut players = Vec::with_capacity(self.playback_sinks.len());
-                for (_, sink) in &self.playback_sinks {
-                    let player = Player::connect_new(&sink.mixer());
-                    player.set_volume(vol);
-                    player.append(SharedPcmSource::new(pcm.clone(), looped));
-                    players.push(player);
-                }
-                return Ok(players);
-            }
-        }
+    fn start_playback_with_completion(
+        &self,
+        path: &Path,
+        volume: f32,
+        looped: bool,
+        on_completion: AudioWaker,
+    ) -> Result<(Vec<Self::Player>, bool), String> {
+        self.start_playback_inner(path, volume, looped, Some(&on_completion))
+            .map(|players| (players, true))
+    }
 
-        let mut players: Vec<Player> = Vec::with_capacity(self.playback_sinks.len());
-        for (_, sink) in &self.playback_sinks {
-            let decoder = match open_audio_decoder(path) {
-                Ok(decoder) => decoder,
-                Err(err) => {
-                    for player in players {
-                        player.stop();
-                    }
-                    return Err(err);
-                }
-            };
-
-            let player = Player::connect_new(&sink.mixer());
-            player.set_volume(vol);
-            if looped {
-                player.append(decoder.repeat_infinite());
-            } else {
-                player.append(decoder);
-            }
-            players.push(player);
-        }
-        Ok(players)
+    fn set_passthrough_error_waker(&mut self, wake: AudioWaker) -> bool {
+        self.passthrough_error_waker = Some(wake);
+        true
     }
 
     fn configure_passthrough(&mut self, config: &InputPassthroughConfig) -> PassthroughOpenResult {
@@ -1082,16 +1216,21 @@ impl AudioBackend for CpalRodioBackend {
             };
         }
 
-        let build_stream = |cfg: cpal::StreamConfig, rings_clone: Vec<Arc<SpscAudioRing>>| {
+        let build_stream = |cfg: cpal::StreamConfig,
+                            rings_clone: Vec<Arc<SpscAudioRing>>|
+         -> Result<PassthroughInput, String> {
             let ch = usize::from(channels);
-            let err_arc = Arc::clone(&self.passthrough_async_error);
-            match sample_format {
+            let error = Arc::new(Mutex::new(None));
+            let err_arc = Arc::clone(&error);
+            let wake = self.passthrough_error_waker.clone();
+            let stream = match sample_format {
                 cpal::SampleFormat::F32 => Self::build_typed_input_stream::<f32>(
                     &input_device,
                     cfg,
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::I16 => Self::build_typed_input_stream::<i16>(
                     &input_device,
@@ -1099,6 +1238,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::U16 => Self::build_typed_input_stream::<u16>(
                     &input_device,
@@ -1106,6 +1246,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::I32 => Self::build_typed_input_stream::<i32>(
                     &input_device,
@@ -1113,6 +1254,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::I24 => Self::build_typed_input_stream::<cpal::I24>(
                     &input_device,
@@ -1120,6 +1262,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::U24 => Self::build_typed_input_stream::<cpal::U24>(
                     &input_device,
@@ -1127,6 +1270,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::I8 => Self::build_typed_input_stream::<i8>(
                     &input_device,
@@ -1134,6 +1278,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::U8 => Self::build_typed_input_stream::<u8>(
                     &input_device,
@@ -1141,6 +1286,7 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 cpal::SampleFormat::F64 => Self::build_typed_input_stream::<f64>(
                     &input_device,
@@ -1148,9 +1294,11 @@ impl AudioBackend for CpalRodioBackend {
                     ch,
                     rings_clone,
                     err_arc,
+                    wake,
                 ),
                 _ => Err("unsupported input sample format".to_string()),
-            }
+            }?;
+            Ok(PassthroughInput { stream, error })
         };
 
         let stream_res = match build_stream(stream_cfg, rings.clone()) {
@@ -1185,7 +1333,7 @@ impl AudioBackend for CpalRodioBackend {
             }
         };
 
-        if let Err(err) = stream.play() {
+        if let Err(err) = stream.stream.play() {
             for (player, stopped) in pending_players {
                 stopped.store(true, Ordering::Release);
                 player.stop();
@@ -1223,7 +1371,9 @@ impl AudioBackend for CpalRodioBackend {
     }
 
     fn take_passthrough_async_error(&mut self) -> Option<String> {
-        self.passthrough_async_error
+        self.passthrough_stream
+            .as_ref()?
+            .error
             .lock()
             .ok()
             .and_then(|mut guard| guard.take())
@@ -1471,8 +1621,7 @@ mod tests {
         use rodio::Source;
 
         use super::{
-            MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES, SharedDecodeOutcome, SharedPcmSource,
-            try_decode_shared_pcm,
+            MAX_CACHED_CLIP_SAMPLES, SharedDecodeOutcome, SharedPcmSource, try_decode_shared_pcm,
         };
 
         let dir = TempDirGuard::new("shared-wav");
@@ -1481,7 +1630,7 @@ mod tests {
         fs::write(&wav_path, pcm_wav_bytes(&raw_samples, 2, 48_000)).unwrap();
 
         let decoder = open_audio_decoder(&wav_path).expect("valid wav should decode");
-        let pcm = match try_decode_shared_pcm(decoder, MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES) {
+        let pcm = match try_decode_shared_pcm(decoder, MAX_CACHED_CLIP_SAMPLES) {
             SharedDecodeOutcome::Decoded(pcm) => pcm,
             SharedDecodeOutcome::ExceededLimit => panic!("small wav should not exceed limit"),
         };
@@ -1607,6 +1756,194 @@ mod tests {
         assert!(pcm.samples.len() > 2);
         let played: Vec<f32> = SharedPcmSource::new(pcm, false).collect();
         assert!(!played.is_empty());
+    }
+
+    fn decode_for_cache(
+        path: &std::path::Path,
+        max: usize,
+    ) -> Result<super::SharedDecodeOutcome, String> {
+        Ok(super::try_decode_shared_pcm(open_audio_decoder(path)?, max))
+    }
+
+    #[test]
+    fn pcm_cache_hits_without_reopening_and_evicts_the_least_recent_clip() {
+        let dir = TempDirGuard::new("pcm-cache-lru");
+        let paths = ["a.wav", "b.wav", "c.wav"].map(|name| dir.path.join(name));
+        for path in &paths {
+            fs::write(path, pcm_wav_bytes(&[1000; 4], 1, 48_000)).unwrap();
+        }
+        let [a, b, c] = &paths;
+        let mut cache = super::PcmCache::new(4, 2 * 4 * size_of::<f32>(), 8);
+        cache.get_or_decode(a, decode_for_cache).unwrap().unwrap();
+        cache.get_or_decode(b, decode_for_cache).unwrap().unwrap();
+        cache
+            .get_or_decode(a, |_, _| panic!("hit reopened the file"))
+            .unwrap()
+            .unwrap();
+        cache.get_or_decode(c, decode_for_cache).unwrap().unwrap();
+        cache
+            .get_or_decode(a, |_, _| panic!("recent entry was evicted"))
+            .unwrap()
+            .unwrap();
+
+        let mut decoded = false;
+        cache
+            .get_or_decode(b, |path, max| {
+                decoded = true;
+                decode_for_cache(path, max)
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            decoded,
+            "least recently used entry should have been evicted"
+        );
+    }
+
+    #[test]
+    fn pcm_cache_invalidates_modified_files_and_budgets_playing_old_versions() {
+        use std::fs::{FileTimes, OpenOptions};
+        use std::time::Duration;
+
+        let dir = TempDirGuard::new("pcm-cache-modified");
+        let path = dir.path.join("mutable.wav");
+        let mut cache = super::PcmCache::new(4, 4 * size_of::<f32>(), 8);
+        fs::write(&path, pcm_wav_bytes(&[1000; 4], 1, 48_000)).unwrap();
+        let old_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let playing = cache
+            .get_or_decode(&path, decode_for_cache)
+            .unwrap()
+            .unwrap();
+
+        fs::write(&path, pcm_wav_bytes(&[-1000; 4], 1, 48_000)).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(old_mtime + Duration::from_secs(10)))
+            .unwrap();
+        let mut decoded = false;
+        assert!(
+            cache
+                .get_or_decode(&path, |path, max| {
+                    decoded = true;
+                    decode_for_cache(path, max)
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            decoded,
+            "modified file should be decoded even when its length is unchanged"
+        );
+        assert!(playing.samples.iter().all(|sample| *sample > 0.0));
+        drop(playing);
+        let latest = cache
+            .get_or_decode(&path, decode_for_cache)
+            .unwrap()
+            .unwrap();
+        assert!(latest.samples.iter().all(|sample| *sample < 0.0));
+    }
+
+    #[test]
+    fn pcm_cache_rejects_samples_when_file_changes_during_decode() {
+        let dir = TempDirGuard::new("pcm-cache-decode-race");
+        let path = dir.path.join("mutable.wav");
+        fs::write(&path, pcm_wav_bytes(&[1000; 4], 1, 48_000)).unwrap();
+        let mut cache = super::PcmCache::new(8, 8 * size_of::<f32>(), 8);
+        assert!(
+            cache
+                .get_or_decode(&path, |path, max| {
+                    let pcm = decode_for_cache(path, max)?;
+                    fs::write(path, pcm_wav_bytes(&[-1000; 8], 1, 48_000)).unwrap();
+                    Ok(pcm)
+                })
+                .unwrap()
+                .is_none()
+        );
+        let latest = cache
+            .get_or_decode(&path, decode_for_cache)
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest.samples.len(), 8);
+        assert!(latest.samples.iter().all(|sample| *sample < 0.0));
+    }
+
+    #[test]
+    fn oversized_files_keep_streaming_without_repeated_cache_probe() {
+        let dir = TempDirGuard::new("pcm-cache-large-bypass");
+        let path = dir.path.join("long.wav");
+        fs::write(&path, pcm_wav_bytes(&[1000; 8], 1, 48_000)).unwrap();
+        let mut cache = super::PcmCache::new(4, 8 * size_of::<f32>(), 8);
+        assert!(
+            cache
+                .get_or_decode(&path, decode_for_cache)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            cache
+                .get_or_decode(&path, |_, _| panic!("repeated oversized decoder probe"))
+                .unwrap()
+                .is_none()
+        );
+
+        let (mixer, mut output) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let player = rodio::Player::connect_new(&mixer);
+        super::append_streaming(&player, &path, true, None).unwrap();
+        let non_silent = (0..64)
+            .filter_map(|_| output.next())
+            .filter(|sample| sample.abs() > 0.001)
+            .count();
+        assert!(
+            non_silent > 8,
+            "oversized source should decode past the first loop"
+        );
+        assert!(!player.empty());
+    }
+
+    #[test]
+    fn rodio_completion_notification_follows_player_empty_and_respects_loops() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = TempDirGuard::new("completion-rodio");
+        let path = dir.path.join("clip.wav");
+        fs::write(&path, pcm_wav_bytes(&[1500; 8], 1, 48_000)).unwrap();
+        let super::SharedDecodeOutcome::Decoded(data) = decode_for_cache(&path, 16).unwrap() else {
+            panic!("expected an eight-sample clip");
+        };
+        let (mixer, mut output) = rodio::mixer::mixer(data.channels, data.sample_rate);
+        for looped in [false, true] {
+            let player = Arc::new(rodio::Player::connect_new(&mixer));
+            let weak_player = Arc::downgrade(&player);
+            let (tx, rx) = mpsc::channel();
+            let wake: super::AudioWaker = Arc::new(move || {
+                tx.send(weak_player.upgrade().is_some_and(|player| player.empty()))
+                    .unwrap();
+            });
+            super::append_playback_source(
+                &player,
+                super::SharedPcmSource::new(data.clone(), looped),
+                Some(&wake),
+            );
+            for _ in 0..128 {
+                let _ = output.next();
+            }
+
+            if looped {
+                assert!(rx.try_recv().is_err(), "a loop iteration is not completion");
+                player.stop();
+                for _ in 0..512 {
+                    let _ = output.next();
+                }
+            }
+            assert!(
+                rx.try_recv().unwrap(),
+                "completion must observe an empty player"
+            );
+            assert!(rx.try_recv().is_err(), "a source sends only one completion");
+        }
     }
 
     #[test]
