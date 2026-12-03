@@ -42,9 +42,9 @@
 | `v1.0.3-update-popup` | `v1.0.3` — Implement new-version update notification popup (`GitHub Releases` check + M3E modal) | `main` (merged `feat/v1-0-3-update-popup`) | `DONE` | Merged `2f1f870` → `c063986`; `tester` PASS (153 tests + `9.25 MB` release `.exe` `1.0.3.0`), `reviewer` APPROVE; `fmt`/`check`/`clippy -D warnings`/`test --locked -j 1`/`build --release --locked` pass on `main` |
 
 | issue-10 | V1.0.4: pause idle output streams | feat/issue-10-idle-audio / ../soundboard-KB-wt/issue-10 | WIP | Owner: audio developer, round 2. Tester PASS on 0d5c956, 156 tests. Review requested fatal async output recovery and passthrough target isolation. ACOME A10 retired the WASAPI output thread on both silent plays. |
-| issue-11 | V1.0.4: trim embedded fonts and release binary | feat/issue-11-build-size / ../soundboard-KB-wt/issue-11 | WIP | Owner: reviewer. Tester PASS on 95fe9fd, 154 tests and release build. Visible idle, updater disabled: EXE 9,696,768 to 6,453,760 B, private WS 42,618,880 to 42,835,968 B, GPU dedicated/shared steady at 34,050,048/8,196,096 B. |
+| issue-11 | V1.0.4: trim embedded fonts and release binary | feat/issue-11-build-size / ../soundboard-KB-wt/issue-11 | WIP | Owner: docs writer. Tester PASS (154 tests and release build) and reviewer APPROVE on 95fe9fd. Visible idle, updater disabled: EXE 9,696,768 to 6,453,760 B, private WS 42,618,880 to 42,835,968 B, GPU dedicated/shared steady at 34,050,048/8,196,096 B. |
 | issue-12 | V1.0.4: bounded PCM cache and event-driven playback completion | feat/issue-12-pcm-events (planned) | TODO | Start from the approved issue-10 head |
-| issue-13 | V1.0.4: Windows system tray and working-set trim | feat/issue-13-tray / ../soundboard-KB-wt/issue-13 | WIP | Owner: tray developer |
+| issue-13 | V1.0.4: Windows system tray and working-set trim | feat/issue-13-tray / ../soundboard-KB-wt/issue-13 | WIP | Owner: reviewer. Tester PASS on 7b2a863 (157 tests and all Cargo checks). Developer Windows smoke passed hide/restore/exit, simulated TaskbarCreated and isolated config. Debug private WS 40.12 to 0.57 MiB, GPU engine 0% across three idle samples. |
 
 Status: `TODO` · `WIP` · `BLOCKED` · `DONE`
 
