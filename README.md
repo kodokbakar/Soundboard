@@ -58,6 +58,10 @@ Settings are saved automatically via atomic file replacement (`temp` + `sync` + 
 | macOS | `~/Library/Application Support/soundboard-kb/config.json` |
 | Linux | `$XDG_CONFIG_HOME/soundboard-kb/config.json` (fallback: `~/.config/soundboard-kb/config.json`) |
 
+### Windows System Tray
+
+Open **Config ▾** and enable **Minimize to tray** and/or **Close to tray** to keep Soundboard running when the window is minimized or closed. Both options are off by default. Use the tray menu to choose **Show / Hide**, **Silence All**, or **Exit**. Global hotkeys and audio playback remain available while the window is hidden.
+
 ## Troubleshooting
 
 - **Missing or invalid audio files:** Missing files show a `MISSING` badge and can be restored from **Missing Audio Files** (`Locate Folder...` or `Relink...`). Corrupt or 0-byte files surface a warning without crashing the audio engine.
