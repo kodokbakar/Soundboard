@@ -125,3 +125,6 @@ A modular desktop soundboard application written in Rust and inspired by `SoundB
 ## V1.0.3 (`DONE`)
 - [x] implement issue #2-#9
 - [x] implement popup that show if a new version of soundboard is available
+
+## V1.0.4
+- [ ] implement issue #10-#13
