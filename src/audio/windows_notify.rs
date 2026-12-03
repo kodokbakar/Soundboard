@@ -13,10 +13,11 @@ use windows::Win32::System::Com::{
 use windows::core::{PCWSTR, Result as WinResult, implement};
 
 use super::protocol::AudioCommand;
+use super::worker::WorkerMessage;
 
 #[implement(IMMNotificationClient)]
 struct NotificationClient {
-    cmd_tx: Mutex<Sender<AudioCommand>>,
+    cmd_tx: Mutex<Sender<WorkerMessage>>,
     pending: Arc<AtomicBool>,
 }
 
@@ -25,7 +26,7 @@ impl NotificationClient {
         if !self.pending.swap(true, Ordering::AcqRel)
             && let Ok(tx) = self.cmd_tx.lock()
         {
-            let _ = tx.send(AudioCommand::OsDeviceChanged);
+            let _ = tx.send(WorkerMessage::Command(AudioCommand::OsDeviceChanged));
         }
     }
 }
@@ -75,7 +76,7 @@ pub(crate) struct DeviceWatcher {
 
 impl DeviceWatcher {
     pub(crate) fn new(
-        cmd_tx: Sender<AudioCommand>,
+        cmd_tx: Sender<WorkerMessage>,
         pending: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };

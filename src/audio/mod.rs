@@ -92,7 +92,7 @@ mod tests {
         }
     }
 
-    #[derive(Debug, Default, Clone)]
+    #[derive(Default, Clone)]
     struct FakeBackendControls {
         devices: Vec<String>,
         input_devices: Vec<String>,
@@ -108,8 +108,11 @@ mod tests {
         output_transitions: Vec<(bool, Instant)>,
         output_drain_time: Duration,
         fail_output_start: bool,
+        output_errors: Vec<(String, String)>,
+        output_error_waker: Option<Arc<dyn Fn() + Send + Sync>>,
         created_players: Vec<(PathBuf, FakePlayer)>,
         passthrough_active: bool,
+        passthrough_uses_playback: bool,
         passthrough_muted: bool,
         passthrough_volume: f32,
         passthrough_async_error: Option<String>,
@@ -249,10 +252,29 @@ mod tests {
             }
         }
 
+        fn set_output_error_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+            self.controls.lock().unwrap().output_error_waker = Some(wake);
+        }
+
+        fn take_output_stream_errors(&mut self) -> Vec<(String, String)> {
+            let mut guard = self.controls.lock().unwrap();
+            let errors = std::mem::take(&mut guard.output_errors);
+            if errors
+                .iter()
+                .any(|(name, _)| self.active_outputs.contains(name))
+            {
+                guard.output_active = false;
+            }
+            errors
+        }
+
         fn set_output_streams_active(&mut self, active: bool) -> Result<(), String> {
             let mut guard = self.controls.lock().unwrap();
             if active && guard.fail_output_start {
                 return Err("simulated output stream start failure".to_string());
+            }
+            if !active && guard.passthrough_uses_playback {
+                return Ok(());
             }
             if guard.output_active != active {
                 guard.output_active = active;
@@ -301,6 +323,7 @@ mod tests {
             let mut guard = self.controls.lock().unwrap();
             guard.passthrough_muted = config.muted;
             guard.passthrough_volume = clamp_volume(config.volume);
+            guard.passthrough_uses_playback = false;
             if !config.enabled {
                 guard.passthrough_active = false;
                 return PassthroughOpenResult {
@@ -311,12 +334,14 @@ mod tests {
                     error: None,
                 };
             }
-            assert!(guard.output_active, "passthrough needs active outputs");
-            let targets = if config.output_devices.is_empty() {
+            let mut targets = if config.output_devices.is_empty() {
                 self.active_outputs.clone()
             } else {
                 config.output_devices.clone()
             };
+            if guard.fail_output_start {
+                targets.retain(|name| !self.active_outputs.contains(name));
+            }
             if targets.is_empty() {
                 guard.passthrough_active = false;
                 return PassthroughOpenResult {
@@ -327,6 +352,14 @@ mod tests {
                     error: Some("no usable output device available for passthrough".to_string()),
                 };
             }
+            guard.passthrough_uses_playback = targets
+                .iter()
+                .any(|name| self.active_outputs.contains(name));
+            if guard.passthrough_uses_playback && !guard.output_active {
+                guard.output_active = true;
+                guard.output_transitions.push((true, Instant::now()));
+            }
+
             let input = config
                 .input_device
                 .clone()
@@ -590,6 +623,147 @@ mod tests {
             matches!(ev, AudioEvent::OutputDeviceChanged { .. })
         });
         assert!(!controls.lock().unwrap().output_active);
+    }
+
+    #[test]
+    fn passthrough_only_output_ignores_unusable_playback_output() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Cable"]);
+        controls.lock().unwrap().fail_output_start = true;
+        let engine =
+            AudioEngine::spawn_with_backend(move || backend, AudioRoutingConfig::default());
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        engine
+            .send(AudioCommand::ConfigurePassthrough(InputPassthroughConfig {
+                enabled: true,
+                output_devices: vec!["Cable".to_string()],
+                ..Default::default()
+            }))
+            .unwrap();
+        let events = recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PassthroughStatusChanged { .. })
+        });
+        assert!(matches!(
+            events.last(),
+            Some(AudioEvent::PassthroughStatusChanged { active: true, active_output_devices, .. })
+                if active_output_devices == &["Cable".to_string()]
+        ));
+        let guard = controls.lock().unwrap();
+        assert!(guard.passthrough_active);
+        assert!(!guard.output_active);
+    }
+
+    fn fail_output(controls: &Mutex<FakeBackendControls>, name: &str) {
+        let wake = {
+            let mut guard = controls.lock().unwrap();
+            guard
+                .output_errors
+                .push((name.to_string(), format!("{name} stream failed")));
+            guard
+                .output_error_waker
+                .clone()
+                .expect("worker registered output error waker")
+        };
+        wake();
+    }
+
+    #[test]
+    fn async_output_failures_stop_affected_sources_and_allow_playback_to_restart() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers", "Cable"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                passthrough: InputPassthroughConfig {
+                    enabled: true,
+                    output_devices: vec!["Cable".to_string()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        let play = AudioCommand::Play {
+            slot_id: "slot".to_string(),
+            path: PathBuf::from("clip.wav"),
+            volume: 1.0,
+            looped: false,
+        };
+        engine.send(play.clone()).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+
+        fail_output(&controls, "Speakers");
+        let events = recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PlaybackError { message, .. } if message == "Speakers stream failed"
+            )
+        });
+        assert!(
+            events.iter().any(
+                |ev| matches!(ev, AudioEvent::PlaybackStopped { slot_id } if slot_id == "slot")
+            )
+        );
+        {
+            let guard = controls.lock().unwrap();
+            assert!(guard.created_players[0].1.snapshot().stopped);
+            assert!(guard.passthrough_active);
+        }
+
+        engine.send(play).unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        fail_output(&controls, "Cable");
+        recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PassthroughStatusChanged { active: false, error: Some(err), .. }
+                    if err == "Cable stream failed"
+            )
+        });
+        let guard = controls.lock().unwrap();
+        assert!(!guard.created_players[1].1.snapshot().stopped);
+        assert!(!guard.passthrough_active);
+    }
+
+    #[test]
+    fn idle_keep_alive_reports_fatal_output_stream_error() {
+        let (backend, controls) = FakeBackend::new(vec!["Speakers"]);
+        let engine = AudioEngine::spawn_with_backend(
+            move || backend,
+            AudioRoutingConfig {
+                keep_alive: true,
+                ..Default::default()
+            },
+        );
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::DevicesUpdated { .. })
+        });
+
+        fail_output(&controls, "Speakers");
+        recv_until(&engine, |ev| {
+            matches!(
+                ev, AudioEvent::PlaybackError { slot_id: None, message } if message == "Speakers stream failed"
+            )
+        });
+
+        engine
+            .send(AudioCommand::Play {
+                slot_id: "slot".to_string(),
+                path: PathBuf::from("clip.wav"),
+                volume: 1.0,
+                looped: false,
+            })
+            .unwrap();
+        recv_until(&engine, |ev| {
+            matches!(ev, AudioEvent::PlaybackStarted { .. })
+        });
+        assert!(controls.lock().unwrap().output_active);
     }
 
     #[test]

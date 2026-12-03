@@ -79,12 +79,15 @@ impl Source for KeepAliveSource {
     }
 }
 
+type OutputErrorWaker = Arc<dyn Fn() + Send + Sync>;
+
 struct OutputStream {
     stream: cpal::Stream,
     mixer: Mixer,
     active: bool,
     buffer_duration: Duration,
     callback_tail_ns: Arc<AtomicU64>,
+    fatal_error: Arc<Mutex<Option<String>>>,
 }
 
 impl OutputStream {
@@ -93,17 +96,41 @@ impl OutputStream {
         config: cpal::StreamConfig,
         sample_format: cpal::SampleFormat,
         label: &str,
+        error_waker: Option<&OutputErrorWaker>,
     ) -> Result<Self, String> {
         let channels = NonZero::new(config.channels).ok_or("output reports 0 channels")?;
         let sample_rate = NonZero::new(config.sample_rate).ok_or("output reports 0 Hz")?;
         let (mixer, source) = mixer(channels, sample_rate);
         let callback_tail_ns = Arc::new(AtomicU64::new(0));
+        let fatal_error = Arc::new(Mutex::new(None));
+        let on_error = {
+            let fatal_error = Arc::clone(&fatal_error);
+            let wake = error_waker.cloned();
+            let label = label.to_string();
+            move |err: cpal::Error| {
+                if is_nonfatal_stream_error(&err) {
+                    return;
+                }
+                let message = format!("audio output stream error on '{label}': {err}");
+                if wake.is_none() {
+                    eprintln!("{message}");
+                }
+                let mut failure = fatal_error.lock().unwrap_or_else(|err| err.into_inner());
+                if failure.is_none() {
+                    *failure = Some(message);
+                    drop(failure);
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                }
+            }
+        };
 
         macro_rules! build_stream {
             ($($format:ident => $sample:ty),+ $(,)?) => {
                 match sample_format {
                     $(cpal::SampleFormat::$format => Self::build_typed_stream::<$sample>(
-                        device, config, source, label.to_string(), Arc::clone(&callback_tail_ns),
+                        device, config, source, Arc::clone(&callback_tail_ns), on_error,
                     ),)+
                     _ => return Err(format!("unsupported output sample format {sample_format}")),
                 }
@@ -130,6 +157,7 @@ impl OutputStream {
             active: false,
             buffer_duration,
             callback_tail_ns,
+            fatal_error,
         })
     }
 
@@ -137,8 +165,8 @@ impl OutputStream {
         device: &cpal::Device,
         config: cpal::StreamConfig,
         mut source: MixerSource,
-        label: String,
         callback_tail_ns: Arc<AtomicU64>,
+        on_error: impl FnMut(cpal::Error) + Send + 'static,
     ) -> Result<cpal::Stream, cpal::Error>
     where
         T: cpal::SizedSample + cpal::FromSample<f32>,
@@ -166,7 +194,7 @@ impl OutputStream {
                     *sample = source.next().map(T::from_sample).unwrap_or(T::EQUILIBRIUM);
                 }
             },
-            move |err| eprintln!("audio output stream error on '{label}': {err}"),
+            on_error,
             None,
         )
     }
@@ -197,6 +225,8 @@ struct OutputSink {
     config: cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
     name: String,
+    keep_alive: bool,
+    error_waker: Option<OutputErrorWaker>,
     stream: Mutex<Option<OutputStream>>,
 }
 
@@ -207,29 +237,46 @@ impl OutputSink {
         sample_format: cpal::SampleFormat,
         label: &str,
         keep_alive: bool,
+        error_waker: Option<&OutputErrorWaker>,
     ) -> Result<Self, String> {
-        let mut stream = OutputStream::build(device, config, sample_format, label)?;
-        if keep_alive {
-            stream.mixer.add(KeepAliveSource::new(
-                NonZero::new(config.channels).expect("stream channels were validated"),
-                NonZero::new(config.sample_rate).expect("stream sample rate was validated"),
-            ));
-            stream.set_active(true)?;
-        }
-        Ok(Self {
+        let mut sink = Self {
             device: device.clone(),
             config,
             sample_format,
             name: label.to_string(),
-            stream: Mutex::new(Some(stream)),
-        })
+            keep_alive,
+            error_waker: error_waker.cloned(),
+            stream: Mutex::new(None),
+        };
+        let mut stream = sink.open_stream()?;
+        if keep_alive {
+            stream.set_active(true)?;
+        }
+        *sink.stream.get_mut().unwrap_or_else(|err| err.into_inner()) = Some(stream);
+        Ok(sink)
+    }
+
+    fn open_stream(&self) -> Result<OutputStream, String> {
+        let stream = OutputStream::build(
+            &self.device,
+            self.config,
+            self.sample_format,
+            &self.name,
+            self.error_waker.as_ref(),
+        )?;
+        if self.keep_alive {
+            stream.mixer.add(KeepAliveSource::new(
+                NonZero::new(self.config.channels).expect("stream channels were validated"),
+                NonZero::new(self.config.sample_rate).expect("stream sample rate was validated"),
+            ));
+        }
+        Ok(stream)
     }
 
     fn set_active(&self, active: bool) -> Result<(), String> {
         let mut stream = self.stream.lock().unwrap_or_else(|err| err.into_inner());
         if active && stream.is_none() {
-            let mut opened =
-                OutputStream::build(&self.device, self.config, self.sample_format, &self.name)?;
+            let mut opened = self.open_stream()?;
             opened.set_active(true)?;
             *stream = Some(opened);
             return Ok(());
@@ -262,6 +309,20 @@ impl OutputSink {
             .clone()
     }
 
+    fn take_fatal_error(&self) -> Option<String> {
+        let mut stream = self.stream.lock().unwrap_or_else(|err| err.into_inner());
+        let error = stream
+            .as_ref()?
+            .fatal_error
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if error.is_some() {
+            *stream = None;
+        }
+        error
+    }
+
     fn drain_time(&self) -> Duration {
         self.stream
             .lock()
@@ -288,6 +349,8 @@ pub struct CpalRodioBackend {
     host: cpal::Host,
     playback_sinks: Vec<(String, OutputSink)>,
     passthrough_extra_sinks: Vec<(String, OutputSink)>,
+    passthrough_output_names: Vec<String>,
+    output_error_waker: Option<OutputErrorWaker>,
     passthrough_stream: Option<cpal::Stream>,
     passthrough_players: Vec<(Player, Arc<AtomicBool>)>,
     passthrough_muted: Arc<AtomicBool>,
@@ -301,6 +364,8 @@ impl CpalRodioBackend {
             host: cpal::default_host(),
             playback_sinks: Vec::new(),
             passthrough_extra_sinks: Vec::new(),
+            passthrough_output_names: Vec::new(),
+            output_error_waker: None,
             passthrough_stream: None,
             passthrough_players: Vec::new(),
             passthrough_muted: Arc::new(AtomicBool::new(false)),
@@ -310,6 +375,7 @@ impl CpalRodioBackend {
     }
 
     fn open_device_sink(
+        &self,
         device: cpal::Device,
         buffer_frames: Option<u32>,
         warnings: &mut Vec<String>,
@@ -323,7 +389,9 @@ impl CpalRodioBackend {
         let mut config = supported.config();
         if let Some(frames) = buffer_frames.map(|f| f.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES)) {
             config.buffer_size = cpal::BufferSize::Fixed(frames);
-            match OutputSink::build(&device, config, sample_format, label, keep_alive) {
+            match OutputSink::build(
+                &device, config, sample_format, label, keep_alive, self.output_error_waker.as_ref()
+            ) {
                 Ok(sink) => return Ok(sink),
                 Err(err) => warnings.push(format!(
                     "fixed buffer ({frames} frames) failed on '{label}': {err}; using default buffer"
@@ -333,7 +401,14 @@ impl CpalRodioBackend {
 
         config.buffer_size =
             cpal::BufferSize::Fixed(default_output_buffer_frames(config.sample_rate));
-        OutputSink::build(&device, config, sample_format, label, keep_alive)
+        OutputSink::build(
+            &device,
+            config,
+            sample_format,
+            label,
+            keep_alive,
+            self.output_error_waker.as_ref(),
+        )
     }
 
     fn stop_passthrough_internal(&mut self) {
@@ -343,6 +418,7 @@ impl CpalRodioBackend {
         }
         self.passthrough_stream = None;
         self.passthrough_extra_sinks.clear();
+        self.passthrough_output_names.clear();
         if let Ok(mut guard) = self.passthrough_async_error.lock() {
             *guard = None;
         }
@@ -363,12 +439,15 @@ impl CpalRodioBackend {
             .into_iter()
             .find(|d| d.to_string() == name)
             .ok_or_else(|| format!("output device '{name}' was not found"))?;
-        Self::open_device_sink(device, buffer_frames, warnings, name, keep_alive)
+        self.open_device_sink(device, buffer_frames, warnings, name, keep_alive)
     }
 
     fn set_playback_sinks_active(&self, active: bool) -> Result<(), String> {
         let mut first_error = None;
         for (name, sink) in &self.playback_sinks {
+            if !active && self.passthrough_output_names.contains(name) {
+                continue;
+            }
             if let Err(err) = sink.set_active(active) {
                 first_error.get_or_insert_with(|| format!("{err} on '{name}'"));
             }
@@ -414,15 +493,16 @@ impl CpalRodioBackend {
     }
 }
 
+fn is_nonfatal_stream_error(err: &cpal::Error) -> bool {
+    // CPAL keeps the stream alive for these notifications.
+    matches!(
+        err.kind(),
+        cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
+    )
+}
+
 pub(crate) fn classify_input_stream_error(err: &cpal::Error) -> Option<String> {
-    match err.kind() {
-        // Non-fatal notifications where cpal keeps the capture stream alive
-        // (e.g. transient WASAPI DATA_DISCONTINUITY xruns).
-        cpal::ErrorKind::Xrun
-        | cpal::ErrorKind::DeviceChanged
-        | cpal::ErrorKind::RealtimeDenied => None,
-        _ => Some(format!("input passthrough stream error: {err}")),
-    }
+    (!is_nonfatal_stream_error(err)).then(|| format!("input passthrough stream error: {err}"))
 }
 
 pub(crate) const MULTI_OUTPUT_DECODE_ONCE_MAX_SAMPLES: usize = 8 * 1024 * 1024;
@@ -631,7 +711,7 @@ impl AudioBackend for CpalRodioBackend {
         if primary_opened.is_none() {
             if let Some(default_device) = self.host.default_output_device() {
                 let default_name = default_device.to_string();
-                match Self::open_device_sink(
+                match self.open_device_sink(
                     default_device,
                     request.buffer_frames,
                     &mut warnings,
@@ -657,7 +737,7 @@ impl AudioBackend for CpalRodioBackend {
         {
             for device in devices {
                 let device_name = device.to_string();
-                match Self::open_device_sink(
+                match self.open_device_sink(
                     device,
                     request.buffer_frames,
                     &mut warnings,
@@ -729,6 +809,18 @@ impl AudioBackend for CpalRodioBackend {
         }
     }
 
+    fn set_output_error_waker(&mut self, wake: OutputErrorWaker) {
+        self.output_error_waker = Some(wake);
+    }
+
+    fn take_output_stream_errors(&mut self) -> Vec<(String, String)> {
+        self.playback_sinks
+            .iter()
+            .chain(&self.passthrough_extra_sinks)
+            .filter_map(|(name, sink)| sink.take_fatal_error().map(|err| (name.clone(), err)))
+            .collect()
+    }
+
     fn set_output_streams_active(&mut self, active: bool) -> Result<(), String> {
         self.set_playback_sinks_active(active)
     }
@@ -736,6 +828,7 @@ impl AudioBackend for CpalRodioBackend {
     fn output_drain_time(&self) -> Duration {
         self.playback_sinks
             .iter()
+            .filter(|(name, _)| !self.passthrough_output_names.contains(name))
             .map(|(_, sink)| sink.drain_time())
             .max()
             .unwrap_or_default()
@@ -824,12 +917,7 @@ impl AudioBackend for CpalRodioBackend {
                 if self.playback_sinks.iter().any(|(n, _)| n == trimmed) {
                     target_names.push(trimmed.to_string());
                 } else {
-                    match self
-                        .open_named_output_device(trimmed, None, &mut warnings, false)
-                        .and_then(|sink| {
-                            sink.set_active(true)?;
-                            Ok(sink)
-                        }) {
+                    match self.open_named_output_device(trimmed, None, &mut warnings, false) {
                         Ok(sink) => {
                             self.passthrough_extra_sinks
                                 .push((trimmed.to_string(), sink));
@@ -944,21 +1032,10 @@ impl AudioBackend for CpalRodioBackend {
             .unwrap_or(DEFAULT_PASSTHROUGH_MAX_BUFFERED_FRAMES)
             .max(512);
 
-        if let Err(err) = self.set_playback_sinks_active(true) {
-            self.passthrough_extra_sinks.clear();
-            return PassthroughOpenResult {
-                active: false,
-                active_input_device: None,
-                active_output_devices: Vec::new(),
-                warnings,
-                error: Some(err),
-            };
-        }
-
         let mut rings = Vec::with_capacity(target_names.len());
         let mut pending_players = Vec::with_capacity(target_names.len());
 
-        for name in &target_names {
+        target_names.retain(|name| {
             let sink = self
                 .playback_sinks
                 .iter()
@@ -966,8 +1043,12 @@ impl AudioBackend for CpalRodioBackend {
                 .find(|(n, _)| n == name)
                 .map(|(_, s)| s);
             let Some(sink) = sink else {
-                continue;
+                return false;
             };
+            if let Err(err) = sink.set_active(true) {
+                warnings.push(format!("passthrough target '{name}' skipped: {err}"));
+                return false;
+            }
             let ring = Arc::new(SpscAudioRing::new(
                 usize::from(channels),
                 ring_frames,
@@ -986,6 +1067,19 @@ impl AudioBackend for CpalRodioBackend {
             player.append(source);
             rings.push(ring);
             pending_players.push((player, stopped));
+            true
+        });
+
+        self.passthrough_extra_sinks
+            .retain(|(name, _)| target_names.contains(name));
+        if target_names.is_empty() {
+            return PassthroughOpenResult {
+                active: false,
+                active_input_device: None,
+                active_output_devices: Vec::new(),
+                warnings,
+                error: Some("no usable output device available for passthrough".to_string()),
+            };
         }
 
         let build_stream = |cfg: cpal::StreamConfig, rings_clone: Vec<Arc<SpscAudioRing>>| {
@@ -1110,6 +1204,7 @@ impl AudioBackend for CpalRodioBackend {
 
         self.passthrough_players = pending_players;
         self.passthrough_stream = Some(stream);
+        self.passthrough_output_names.clone_from(&target_names);
 
         PassthroughOpenResult {
             active: true,

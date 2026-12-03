@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::Player;
@@ -167,7 +168,14 @@ pub trait AudioBackend {
         None
     }
     fn open_outputs(&mut self, request: &OutputConfigRequest) -> OutputOpenResult;
-    /// Start playback outputs, or suspend or release them after the sources have finished.
+    /// Wake the worker when an output stream has an asynchronous failure to report.
+    fn set_output_error_waker(&mut self, _wake: Arc<dyn Fn() + Send + Sync>) {}
+    /// Return device names and fatal errors from current streams, retiring those streams.
+    fn take_output_stream_errors(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// Start playback outputs, or suspend unused outputs after their sources have finished.
+    /// Active passthrough targets are excluded from suspension.
     /// Calls are idempotent.
     fn set_output_streams_active(&mut self, _active: bool) -> Result<(), String> {
         Ok(())
