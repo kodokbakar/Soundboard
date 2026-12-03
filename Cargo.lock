@@ -2430,6 +2430,7 @@ dependencies = [
  "eframe",
  "egui",
  "global-hotkey",
+ "raw-window-handle",
  "rfd",
  "rodio",
  "serde",

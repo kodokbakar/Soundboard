@@ -610,3 +610,23 @@ fn v1_0_3_update_config_defaults_normalization_validation_and_roundtrip() {
     assert_eq!(loaded.skipped_update_version.as_deref(), Some("v1.0.4"));
     assert_eq!(loaded, cfg);
 }
+
+#[test]
+fn issue_13_tray_preferences_default_off_and_roundtrip() {
+    let decoded: AppConfig =
+        serde_json::from_str(r#"{"schema_version": 1}"#).expect("legacy config");
+    assert!(!decoded.minimize_to_tray);
+    assert!(!decoded.close_to_tray);
+
+    let dir = TempDirGuard::new("issue13-tray-roundtrip");
+    let path = dir.path.join("config.json");
+    for (minimize_to_tray, close_to_tray) in [(true, false), (false, true)] {
+        let cfg = AppConfig {
+            minimize_to_tray,
+            close_to_tray,
+            ..AppConfig::default()
+        };
+        save_to_path(&path, &cfg).expect("save tray preferences");
+        assert_eq!(load_from_path(&path).expect("load tray preferences"), cfg);
+    }
+}
